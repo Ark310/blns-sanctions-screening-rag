@@ -62,6 +62,8 @@ GRAD_ACCUM_STEPS = int(os.environ.get("KYC_GRAD_ACCUM", "8"))
 LEARNING_RATE = float(os.environ.get("KYC_LR", "2e-4"))
 SAVE_STEPS = int(os.environ.get("KYC_SAVE_STEPS", "500"))
 LOGGING_STEPS = int(os.environ.get("KYC_LOGGING_STEPS", "25"))
+SAVE_TOTAL_LIMIT = int(os.environ.get("KYC_SAVE_TOTAL_LIMIT", "6"))
+RESUME_TRAINING = os.environ.get("KYC_RESUME", "0").strip().lower() in {"1", "true", "yes", "y"}
 
 SYSTEM_PROMPT = (
     "You are a KYC compliance assistant for a financial institution. "
@@ -74,6 +76,24 @@ def print_header(title: str) -> None:
     print("\n" + "=" * 78)
     print(title)
     print("=" * 78)
+
+
+def latest_checkpoint(output_dir: Path) -> Path | None:
+    """Return the newest Hugging Face checkpoint folder, or None."""
+    if not output_dir.exists():
+        return None
+    found: list[tuple[int, Path]] = []
+    for child in output_dir.glob("checkpoint-*"):
+        if not child.is_dir():
+            continue
+        try:
+            step = int(child.name.split("checkpoint-", 1)[1])
+        except Exception:
+            continue
+        found.append((step, child))
+    if not found:
+        return None
+    return max(found, key=lambda x: x[0])[1]
 
 
 def require_gpu() -> None:
@@ -248,7 +268,10 @@ def main() -> None:
     print(f"Gradient accumulation     : {GRAD_ACCUM_STEPS}")
     print(f"Effective batch size      : {PER_DEVICE_BATCH * GRAD_ACCUM_STEPS}")
     if MAX_STEPS > 0:
-        print(f"SMOKE TEST MODE max_steps : {MAX_STEPS}")
+        print(f"Limited training max_steps: {MAX_STEPS}")
+    print(f"Save every N steps        : {SAVE_STEPS}")
+    print(f"Keep checkpoints          : {SAVE_TOTAL_LIMIT}")
+    print(f"Resume requested          : {RESUME_TRAINING}")
 
     training_kwargs = dict(
         output_dir=str(OUTPUT_DIR),
@@ -261,7 +284,7 @@ def main() -> None:
         fp16=not bf16_ok,
         logging_steps=LOGGING_STEPS,
         save_steps=SAVE_STEPS,
-        save_total_limit=2,
+        save_total_limit=SAVE_TOTAL_LIMIT,
         report_to="none",
         remove_unused_columns=False,
         dataloader_num_workers=0,
@@ -289,7 +312,16 @@ def main() -> None:
     print_header("Starting fine-tuning")
     print("Do not launch this through VS Code Debug. Use PowerShell only.")
     print("Open a second PowerShell and run: nvidia-smi -l 5")
-    trainer.train()
+
+    resume_from = None
+    if RESUME_TRAINING:
+        resume_from = latest_checkpoint(OUTPUT_DIR)
+        if resume_from is None:
+            print("Resume requested, but no checkpoint was found. Starting from step 0.")
+        else:
+            print(f"Resuming from checkpoint: {resume_from}")
+
+    trainer.train(resume_from_checkpoint=str(resume_from) if resume_from else None)
 
     print_header("Saving LoRA adapter")
     ADAPTER_DIR.mkdir(parents=True, exist_ok=True)
