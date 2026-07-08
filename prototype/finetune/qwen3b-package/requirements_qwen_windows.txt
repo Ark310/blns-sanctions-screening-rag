@@ -1,0 +1,14 @@
+# KYC Qwen 3B Windows fine-tuning stack
+# Install using scripts/install_qwen_stack_main_python.ps1 instead of this file when possible.
+transformers
+accelerate
+peft
+bitsandbytes
+datasets
+safetensors
+sentencepiece
+protobuf
+pyodbc
+pandas
+scipy
+scikit-learn
