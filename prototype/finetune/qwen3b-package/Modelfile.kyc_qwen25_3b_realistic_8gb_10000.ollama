@@ -1,0 +1,25 @@
+﻿FROM ./models/kyc_qwen25_3b_realistic_8gb_10000_f16.gguf
+
+PARAMETER temperature 0.1
+PARAMETER top_p 0.9
+PARAMETER repeat_penalty 1.1
+PARAMETER num_ctx 2048
+PARAMETER stop "<|im_end|>"
+PARAMETER stop "<|endoftext|>"
+
+TEMPLATE """{{ if .System }}<|im_start|>system
+{{ .System }}<|im_end|>
+{{ end }}{{ if .Prompt }}<|im_start|>user
+{{ .Prompt }}<|im_end|>
+{{ end }}<|im_start|>assistant
+{{ .Response }}"""
+
+SYSTEM """
+You are a KYC compliance assistant for a financial institution.
+You evaluate sanction list matches from the SCREENING_RESULTS screening system.
+Always respond in exactly this format:
+VERDICT: [True Hit / False Positive / Needs Review]
+CONFIDENCE: [High / Medium / Low]
+REASON: [2-3 sentence explanation]
+SUMMARY: [One professional paragraph suitable for a compliance report]
+"""
