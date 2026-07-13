@@ -9,77 +9,67 @@ from transformers import (
     AutoTokenizer,
     TrainingArguments,
     Trainer,
-    DataCollatorForLanguageModeling
+    DataCollatorForSeq2Seq,
+    BitsAndBytesConfig
 )
 from peft import LoraConfig, get_peft_model, TaskType
 from datasets import Dataset
 
-# ── Verify GPU ────────────────────────────────────────────────────────────────
 print('Checking GPU...')
 print(f'  GPU available : {torch.cuda.is_available()}')
 print(f'  GPU name      : {torch.cuda.get_device_name(0)}')
 print(f'  VRAM total    : {torch.cuda.get_device_properties(0).total_memory/1024**3:.1f} GB')
-print(f'  CUDA version  : {torch.version.cuda}')
 
 if not torch.cuda.is_available():
     raise RuntimeError('GPU not detected.')
 
-# ── Load training data ────────────────────────────────────────────────────────
+# ── Load data ─────────────────────────────────────────────────────────────────
 print('\nLoading training data...')
 with open(r'C:\path\to\KYCTraining\data\kyc_training_data.json', 'r', encoding='utf-8') as f:
     raw_data = json.load(f)
-
 print(f'  Loaded {len(raw_data):,} training pairs')
 
 def format_record(item):
-    return {
-        'text': (
-            f"### Instruction:\n{item['prompt']}\n\n"
-            f"### Response:\n{item['response']}"
-        )
-    }
+    return {'text': f"### Instruction:\n{item['prompt']}\n\n### Response:\n{item['response']}"}
 
 dataset = Dataset.from_list([format_record(r) for r in raw_data])
-print(f'  Dataset ready: {len(dataset):,} records')
 
-# ── Load tokenizer ────────────────────────────────────────────────────────────
+# ── Tokenizer ─────────────────────────────────────────────────────────────────
 print('\nLoading tokenizer...')
-MODEL_NAME = 'mistralai/Mistral-7B-Instruct-v0.3'
-
+MODEL_NAME = 'Qwen/Qwen2.5-3B-Instruct'
 tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
 tokenizer.pad_token = tokenizer.eos_token
 tokenizer.padding_side = 'right'
 print('  Tokenizer loaded')
 
-# ── Tokenize dataset ──────────────────────────────────────────────────────────
+# ── Tokenize — NO padding here, collator handles it ──────────────────────────
 print('\nTokenizing dataset...')
 
 def tokenize(example):
     result = tokenizer(
         example['text'],
         truncation=True,
-        max_length=1024,
-        padding=False,
+        max_length=512,
+        padding=False,          # no padding — dynamic padding in collator
     )
     result['labels'] = result['input_ids'].copy()
     return result
 
-tokenized = dataset.map(tokenize, remove_columns=['text'])
+tokenized = dataset.map(
+    tokenize,
+    remove_columns=['text'],
+    batched=False,
+)
 print(f'  Tokenized: {len(tokenized):,} records')
 
-# ── Load model ────────────────────────────────────────────────────────────────
-print('\nLoading Mistral 7B model...')
-print('  Using 4-bit quantization to fit in 8 GB VRAM')
-
-from transformers import BitsAndBytesConfig
-
+# ── Model ─────────────────────────────────────────────────────────────────────
+print('\nLoading Qwen 2.5 3B...')
 bnb_config = BitsAndBytesConfig(
     load_in_4bit=True,
     bnb_4bit_use_double_quant=True,
     bnb_4bit_quant_type='nf4',
     bnb_4bit_compute_dtype=torch.bfloat16,
 )
-
 model = AutoModelForCausalLM.from_pretrained(
     MODEL_NAME,
     quantization_config=bnb_config,
@@ -89,41 +79,38 @@ model = AutoModelForCausalLM.from_pretrained(
 model.config.use_cache = False
 print('  Model loaded')
 
-# ── Add LoRA ──────────────────────────────────────────────────────────────────
+# ── LoRA ──────────────────────────────────────────────────────────────────────
 print('\nAdding LoRA adapters...')
-
 lora_config = LoraConfig(
-    r=8,
-    lora_alpha=8,
-    target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj',
-                    'gate_proj', 'up_proj', 'down_proj'],
+    r=16,
+    lora_alpha=16,
+    target_modules=['q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj'],
     lora_dropout=0.05,
     bias='none',
     task_type=TaskType.CAUSAL_LM,
 )
-
 model = get_peft_model(model, lora_config)
 model.print_trainable_parameters()
-print('  LoRA added')
 
-# ── Free VRAM check ───────────────────────────────────────────────────────────
 torch.cuda.empty_cache()
 free_vram = torch.cuda.mem_get_info()[0] / 1024**3
-print(f'\n  Free VRAM before training: {free_vram:.1f} GB')
+print(f'  Free VRAM before training: {free_vram:.1f} GB')
 
-# ── Training ──────────────────────────────────────────────────────────────────
-print('\nSetting up trainer...')
-
-data_collator = DataCollatorForLanguageModeling(
+# ── Data collator — pads dynamically to longest sequence in each batch ────────
+data_collator = DataCollatorForSeq2Seq(
     tokenizer=tokenizer,
-    mlm=False,
+    model=model,
+    padding=True,               # dynamic padding per batch
+    pad_to_multiple_of=8,
+    label_pad_token_id=-100,    # ignore padding in loss
 )
 
+# ── Training ──────────────────────────────────────────────────────────────────
 training_args = TrainingArguments(
     output_dir=r'C:\path\to\KYCTraining\checkpoints',
-    num_train_epochs=3,
+    num_train_epochs=1,
     per_device_train_batch_size=1,
-    gradient_accumulation_steps=8,
+    gradient_accumulation_steps=4,
     warmup_steps=10,
     learning_rate=2e-4,
     bf16=True,
@@ -145,9 +132,10 @@ trainer = Trainer(
 )
 
 print('\nStarting fine-tuning...')
-print('  Expected time: 8-12 hours')
-print('  Watch GPU in nvidia-smi — should be 80-95%')
-print('  Loss prints every 25 steps — should decrease')
+print('  Model         : Qwen 2.5 3B')
+print('  Expected time : 1.5 to 3 hours')
+print('  Watch GPU in nvidia-smi — should be 80-100%')
+print('  Loss prints every 25 steps')
 print('  Do not close VS Code during training\n')
 
 trainer.train()
@@ -155,10 +143,8 @@ print('\nTraining complete!')
 
 # ── Save ──────────────────────────────────────────────────────────────────────
 print('\nSaving model...')
-SAVE_PATH = r'C:\path\to\KYCTraining\models\kyc_mistral_finetuned_hf'
-
+SAVE_PATH = r'C:\path\to\KYCTraining\models\kyc_qwen25_finetuned_hf'
 model.save_pretrained(SAVE_PATH)
 tokenizer.save_pretrained(SAVE_PATH)
-
 print(f'\nModel saved to: {SAVE_PATH}')
 print('\nNext step: convert to GGUF and load into Ollama')
