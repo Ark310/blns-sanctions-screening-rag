@@ -1,4 +1,4 @@
-from ingest.parse import normalize_text, parse_search_fields
+from ingest.parse import normalize_text, parse_search_fields, parse_listing, build_case_text
 
 
 def test_normalize_none_and_blank():
@@ -39,3 +39,38 @@ def test_parse_search_fields_misaligned_keeps_raw_only():
 
 def test_parse_search_fields_empty():
     assert parse_search_fields(None, None) == {"raw": ""}
+
+
+SAMPLE_LISTING = (
+    "Entity   Name: Transportes del Sol, S.A.   Reference No.:4200101   "
+    "Reason:    Notes:According to a news report the company was raided for tax "
+    "evasion.   Address Information    Country: Costa Rica   AKA Listing    "
+    "AKA    Full: Transol    Additional Information    Position: Under "
+    "investigation for tax evasion.  "
+)
+
+
+def test_parse_listing_fields():
+    out = parse_listing(SAMPLE_LISTING)
+    assert out["listed_name"] == "Transportes del Sol, S.A."
+    assert out["reference_no"] == "4200101"
+    assert "tax evasion" in out["notes"].lower()
+    assert "Costa Rica" in out["countries"]
+    assert "Transol" in out["akas"]
+    assert "investigation" in out["position"].lower()
+
+
+def test_parse_listing_empty():
+    out = parse_listing(None)
+    assert out["raw"] == ""
+    assert out["countries"] == []
+    assert out["akas"] == []
+
+
+def test_build_case_text_contains_key_signals():
+    search = {"raw": "ACME CORP, COSTA RICA"}
+    listing = parse_listing(SAMPLE_LISTING)
+    text = build_case_text(search, ["Transportes del Sol, S.A."], listing)
+    assert "ACME CORP" in text
+    assert "Transportes del Sol" in text
+    assert "tax evasion" in text.lower()
