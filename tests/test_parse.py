@@ -74,3 +74,46 @@ def test_build_case_text_contains_key_signals():
     assert "ACME CORP" in text
     assert "Transportes del Sol" in text
     assert "tax evasion" in text.lower()
+
+
+# Empty Country: immediately followed by "AKA Listing", and empty Full:
+# immediately followed by "Additional Information" -- both should be
+# dropped rather than captured as bogus country/aka values.
+EMPTY_SECTIONS_LISTING = (
+    "Entity   Name: Foo Corp   Reference No.:123   "
+    "Reason:    Notes:No notes available.   Address Information    "
+    "Country:    AKA Listing    AKA    Full:    Additional Information    "
+    "Position: Something.  "
+)
+
+
+def test_parse_listing_empty_country_and_aka_do_not_capture_section_headers():
+    out = parse_listing(EMPTY_SECTIONS_LISTING)
+    assert out["countries"] == []
+    assert out["akas"] == []
+
+
+def test_build_case_text_includes_akas():
+    search = {"raw": "ACME CORP"}
+    listing = {
+        "countries": [],
+        "position": None,
+        "notes": None,
+        "akas": ["Transol", "Foo Alias"],
+    }
+    text = build_case_text(search, ["Acme Corp"], listing)
+    assert "Transol" in text
+    assert "Foo Alias" in text
+
+
+def test_build_case_text_dedups_names_and_skips_empty_sections():
+    search = {"raw": ""}
+    listing = {"countries": [], "position": None, "notes": None, "akas": []}
+    text = build_case_text(
+        search, ["Acme Corp", "Acme Corp", "Acme Corp"], listing
+    )
+    assert text.count("Acme Corp") == 1
+    assert "Listing countries" not in text
+    assert "Listing notes" not in text
+    assert "Position" not in text
+    assert "Also known as" not in text
