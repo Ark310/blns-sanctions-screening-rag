@@ -1,0 +1,60 @@
+# package marker
+import json
+
+import httpx
+from pydantic import BaseModel, ValidationError
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+class LLMClient:
+    """Thin client over Ollama's /api/chat with JSON-validated helpers."""
+
+    def __init__(self, base_url, model, temperature=0.0, max_retries=2,
+                 transport=None, timeout=120.0):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.temperature = temperature
+        self.max_retries = max_retries
+        self._transport = transport  # callable(payload) -> dict (for tests)
+        self.timeout = timeout
+
+    def _post(self, path, payload):
+        if self._transport is not None:
+            return self._transport(payload)
+        resp = httpx.post(f"{self.base_url}{path}", json=payload, timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def chat_text(self, system, user, fmt=None):
+        payload = {
+            "model": self.model,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "options": {"temperature": self.temperature},
+        }
+        if fmt is not None:
+            payload["format"] = fmt
+        data = self._post("/api/chat", payload)
+        return data["message"]["content"]
+
+    def chat_json(self, system, user, schema: type[BaseModel]):
+        last_err = None
+        user_aug = user
+        for _ in range(self.max_retries + 1):
+            content = self.chat_text(system, user_aug, fmt="json")
+            try:
+                return schema.model_validate(json.loads(content))
+            except (json.JSONDecodeError, ValidationError) as e:
+                last_err = e
+                user_aug = (
+                    user
+                    + "\n\nYour previous reply was invalid. Respond with ONLY a "
+                    "valid JSON object matching the required schema."
+                )
+        raise LLMError(f"No valid JSON after {self.max_retries + 1} attempts: {last_err}")
