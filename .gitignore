@@ -1,0 +1,24 @@
+# Secrets & config
+.env
+*.key
+
+# Vector store / runtime data
+storage/
+data_inbox/*.xlsx
+
+# Source data with PII (do not commit)
+Project Setup/*.xlsx
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Model files
+*.gguf
+models/*.bin
+
+# OS / editor
+Thumbs.db
+.DS_Store
