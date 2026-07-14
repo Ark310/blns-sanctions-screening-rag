@@ -1,0 +1,58 @@
+# package marker
+import chromadb
+
+from models.schemas import CaseRecord, RetrievedCase, UpsertSummary
+
+
+class CorpusStore:
+    """On-disk Chroma collection with externally-computed embeddings."""
+
+    def __init__(self, chroma_dir, collection_name, embedder):
+        self.client = chromadb.PersistentClient(path=chroma_dir)
+        self.collection = self.client.get_or_create_collection(
+            name=collection_name, metadata={"hnsw:space": "cosine"}
+        )
+        self.embedder = embedder
+
+    def upsert(self, records: list[CaseRecord]) -> UpsertSummary:
+        if not records:
+            return UpsertSummary(upserted=0)
+        embeddings = self.embedder.embed([r.document for r in records])
+        # Chroma requires metadata to be None or non-empty dict, not empty dict
+        metadatas = []
+        for r in records:
+            if r.metadata:
+                metadatas.append(r.metadata)
+            else:
+                metadatas.append(None)
+        self.collection.upsert(
+            ids=[r.id for r in records],
+            embeddings=embeddings,
+            documents=[r.document for r in records],
+            metadatas=metadatas,
+        )
+        return UpsertSummary(upserted=len(records))
+
+    def query(self, text, k, where=None) -> list[RetrievedCase]:
+        emb = self.embedder.embed([text])[0]
+        res = self.collection.query(
+            query_embeddings=[emb], n_results=k, where=where
+        )
+        out: list[RetrievedCase] = []
+        ids = res["ids"][0]
+        docs = res["documents"][0]
+        metas = res["metadatas"][0]
+        dists = res["distances"][0]
+        for i in range(len(ids)):
+            out.append(
+                RetrievedCase(
+                    id=ids[i],
+                    document=docs[i],
+                    metadata=metas[i] or {},
+                    distance=float(dists[i]),
+                )
+            )
+        return out
+
+    def stats(self) -> dict:
+        return {"count": self.collection.count(), "collection": self.collection.name}
