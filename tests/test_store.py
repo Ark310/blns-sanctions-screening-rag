@@ -42,3 +42,14 @@ def test_query_returns_records(tmp_path, fake_embedder):
 def test_upsert_empty(tmp_path, fake_embedder):
     s = _store(tmp_path, fake_embedder)
     assert s.upsert([]).upserted == 0
+
+
+def test_empty_metadata_round_trip(tmp_path, fake_embedder):
+    """Regression test: empty dict metadata should round-trip through upsert/query."""
+    s = _store(tmp_path, fake_embedder)
+    rec = CaseRecord(id="1", document="test document for empty metadata", metadata={})
+    s.upsert([rec])
+    results = s.query("test document for empty metadata", k=1)
+    assert len(results) == 1
+    assert results[0].metadata == {}
+    assert isinstance(results[0].metadata, dict)
