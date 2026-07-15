@@ -1,3 +1,4 @@
+import hmac
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -36,6 +37,5 @@ def require_api_key(
     settings: Settings = None,
 ) -> None:
     settings = settings or get_settings()
-    if settings.api_key:
-        if x_api_key != settings.api_key:
-            raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+    if settings.api_key and not hmac.compare_digest(x_api_key or "", settings.api_key):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")

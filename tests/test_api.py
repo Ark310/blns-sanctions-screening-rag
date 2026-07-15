@@ -84,3 +84,32 @@ def test_api_key_enforced(monkeypatch):
     client = TestClient(app)
     assert client.get("/health").status_code == 401
     assert client.get("/health", headers={"X-API-Key": "test-key"}).status_code == 200
+
+
+def test_api_key_enforced_on_all_routes(monkeypatch):
+    deps = FakeDeps(settings=Settings(_env_file=None, api_key="test-key"),
+                    llm=FakeLLM(), store=FakeStore())
+    app.dependency_overrides[get_deps] = lambda: deps
+    client = TestClient(app)
+
+    # Without the header, every route is rejected.
+    assert client.get("/search", params={"q": "x", "k": 1}).status_code == 401
+    assert client.get("/corpus/stats").status_code == 401
+    assert client.post("/adjudicate", json={"id": "X1", "xml_entity_name": "Acme"}).status_code == 401
+
+
+def test_api_key_correct_allows_adjudicate(monkeypatch):
+    mq = MatchQuality(level="Low", is_match=False, rationale="not same entity")
+    result = AdjudicationResult(id="X1", disposition="CLEAR", confidence=0.9,
+                               match_quality=mq, rationale="cleared", trace=[])
+    deps = FakeDeps(settings=Settings(_env_file=None, api_key="test-key"),
+                    llm=FakeLLM(), store=FakeStore())
+    app.dependency_overrides[get_deps] = lambda: deps
+    import app.api as api_mod
+    monkeypatch.setattr(api_mod, "adjudicate",
+                        lambda case, *, llm, store, settings: result)
+    client = TestClient(app)
+    r = client.post("/adjudicate", json={"id": "X1", "xml_entity_name": "Acme"},
+                    headers={"X-API-Key": "test-key"})
+    assert r.status_code == 200
+    assert r.json()["disposition"] == "CLEAR"

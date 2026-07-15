@@ -1,3 +1,5 @@
+import hmac
+
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 
 from app.deps import Deps, get_deps
@@ -13,7 +15,7 @@ app = FastAPI(
 
 
 def _check_api_key(x_api_key: str | None, deps: Deps) -> None:
-    if deps.settings.api_key and x_api_key != deps.settings.api_key:
+    if deps.settings.api_key and not hmac.compare_digest(x_api_key or "", deps.settings.api_key):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
 
 
