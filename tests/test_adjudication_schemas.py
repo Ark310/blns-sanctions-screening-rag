@@ -45,3 +45,20 @@ def test_parsed_case_and_precedent():
     assert pc.query_text == "q"
     p = PrecedentRef(id="1", verdict="likely_not_match", distance=0.3, snippet="s")
     assert p.id == "1"
+
+
+def test_similarity_judgment_coerces_integer_case_ids():
+    # The LLM commonly emits numeric-looking corpus ids as JSON integers.
+    sj = SimilarityJudgment.model_validate(
+        {"similar_case_ids": [5100101, 5100100], "are_any_similar": True, "rationale": "r"}
+    )
+    assert sj.similar_case_ids == ["5100101", "5100100"]
+    assert all(isinstance(x, str) for x in sj.similar_case_ids)
+
+
+def test_final_disposition_coerces_integer_cited_ids():
+    fd = FinalDisposition.model_validate(
+        {"disposition": "FLAG", "confidence": 0.7, "risk_category": "PEP",
+         "risk_level": "High", "cited_case_ids": [5100101], "rationale": "r"}
+    )
+    assert fd.cited_case_ids == ["5100101"]

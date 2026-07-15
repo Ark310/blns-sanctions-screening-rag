@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 Disposition = Literal["FLAG", "REVIEW", "CLEAR"]
 Level = Literal["High", "Medium", "Low"]
@@ -36,6 +36,8 @@ class MatchQuality(BaseModel):
 
 
 class SimilarityJudgment(BaseModel):
+    # The LLM often emits numeric-looking case ids as JSON integers; coerce to str.
+    model_config = ConfigDict(coerce_numbers_to_str=True)
     similar_case_ids: list[str] = Field(default_factory=list)
     are_any_similar: bool
     rationale: str
@@ -47,6 +49,8 @@ class RiskClassification(BaseModel):
 
 
 class FinalDisposition(BaseModel):
+    # The LLM often emits numeric-looking case ids as JSON integers; coerce to str.
+    model_config = ConfigDict(coerce_numbers_to_str=True)
     disposition: Disposition
     confidence: float = Field(ge=0.0, le=1.0)
     risk_category: str
