@@ -1,7 +1,16 @@
+import logging
+
 import chromadb
 from chromadb.config import Settings
 
 from models.schemas import CaseRecord, RetrievedCase, UpsertSummary
+
+# chromadb 0.5.x attempts product telemetry (PostHog) on client/collection ops.
+# We disable it via Settings(anonymized_telemetry=False), but that version still
+# emits a noisy "Failed to send telemetry event" error (a posthog capture()
+# signature mismatch that raises before any network call). Silence its logger so
+# the offline pipeline's output stays clean.
+logging.getLogger("chromadb.telemetry").setLevel(logging.CRITICAL)
 
 
 class CorpusStore:
