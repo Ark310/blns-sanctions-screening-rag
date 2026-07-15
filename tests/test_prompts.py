@@ -35,6 +35,7 @@ def test_similarity_prompt_lists_ids_and_forbids_invention():
     system, user = similarity_judge_prompt(_parsed(), _retrieved())
     assert "11" in user and "22" in user
     assert "only" in system.lower()  # only use provided IDs
+    assert "provided" in system.lower()  # reason only from provided alert/cases, no outside knowledge
     assert "likely_not_match" in user  # past verdicts shown
 
 
@@ -45,6 +46,18 @@ def test_final_disposition_prompt_includes_match_and_cases():
     assert "FLAG" in system and "REVIEW" in system and "CLEAR" in system
     assert "High" in user  # match level surfaced
     assert "11" in user
+
+    # the header must call out exactly which retrieved case_ids the similarity
+    # judge actually vetted as comparable, distinct from the full retrieved listing
+    header_line = next(
+        line for line in user.splitlines() if line.startswith("RETRIEVED PAST CASES (")
+    )
+    assert "11" in header_line  # judged-comparable id is named in the header
+    assert "22" not in header_line  # retrieved-but-not-judged id must not be in the header
+
+    # case 22 was retrieved but not judged similar; it must still be listed for context
+    assert "case_id=22" in user
+    assert "COMPARABLE PAST CASES:" not in user  # old ambiguous label must be gone
 
 
 def test_notes_truncated():

@@ -61,8 +61,10 @@ def similarity_judge_prompt(parsed: ParsedCase, retrieved: list[RetrievedCase]) 
         "You compare a CURRENT watchlist alert against retrieved PAST adjudicated "
         "cases. Decide which past cases are genuinely comparable — same or clearly "
         "analogous entity, pattern, and context — not merely superficially similar. "
-        "Use ONLY the case_ids from the provided list; never invent an id. If none "
-        "are genuinely comparable, return an empty list and are_any_similar=false. "
+        "Reason ONLY from the provided current alert and retrieved cases; do not "
+        "use outside knowledge. Use ONLY the case_ids from the provided list; never "
+        "invent an id. If none are genuinely comparable, return an empty list and "
+        "are_any_similar=false. "
         'Respond with ONLY a JSON object: {"similar_case_ids": [ids from the list], '
         '"are_any_similar": true|false, "rationale": "..."}.'
     )
@@ -90,11 +92,16 @@ def final_disposition_prompt(parsed: ParsedCase, match: MatchQuality,
         '0.0-1.0, "risk_category": "...", "risk_level": "High"|"Medium"|"Low", '
         '"cited_case_ids": [ids], "rationale": "..."}.'
     )
+    judged_ids = ", ".join(judged.similar_case_ids) if judged.similar_case_ids else "none"
+    header = (
+        "RETRIEVED PAST CASES (the similarity judge marked these case_ids as "
+        f"genuinely comparable: {judged_ids}):"
+    )
     user = (
         "CURRENT ALERT:\n" + _case_block(parsed)
         + f"\n\nMATCH ASSESSMENT: level={match.level} is_match={match.is_match} "
         f"rationale={match.rationale}"
         + f"\n\nSIMILARITY JUDGMENT: {judged.rationale}"
-        + "\n\nCOMPARABLE PAST CASES:\n" + _retrieved_block(retrieved)
+        + f"\n\n{header}\n" + _retrieved_block(retrieved)
     )
     return system, user
