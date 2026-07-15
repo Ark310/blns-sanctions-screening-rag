@@ -1,5 +1,5 @@
-# package marker
 import chromadb
+from chromadb.config import Settings
 
 from models.schemas import CaseRecord, RetrievedCase, UpsertSummary
 
@@ -8,7 +8,9 @@ class CorpusStore:
     """On-disk Chroma collection with externally-computed embeddings."""
 
     def __init__(self, chroma_dir, collection_name, embedder):
-        self.client = chromadb.PersistentClient(path=chroma_dir)
+        self.client = chromadb.PersistentClient(
+            path=chroma_dir, settings=Settings(anonymized_telemetry=False)
+        )
         self.collection = self.client.get_or_create_collection(
             name=collection_name, metadata={"hnsw:space": "cosine"}
         )
@@ -17,6 +19,13 @@ class CorpusStore:
     def upsert(self, records: list[CaseRecord]) -> UpsertSummary:
         if not records:
             return UpsertSummary(upserted=0)
+        # Dedupe by id within this batch, keeping the LAST occurrence (and
+        # its order), so a caller accidentally passing duplicate ids in one
+        # call doesn't trip Chroma's DuplicateIDError.
+        deduped: dict[str, CaseRecord] = {}
+        for r in records:
+            deduped[r.id] = r
+        records = list(deduped.values())
         embeddings = self.embedder.embed([r.document for r in records])
         # Chroma requires metadata to be None or non-empty dict, not empty dict
         metadatas = []

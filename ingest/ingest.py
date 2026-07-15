@@ -1,4 +1,3 @@
-# package marker
 import argparse
 import glob
 import os
@@ -84,9 +83,23 @@ def row_to_record(row: dict, llm=None) -> CaseRecord:
 
 def ingest_file(path: str, store, llm=None) -> UpsertSummary:
     rows = load_rows(path)
-    records = [row_to_record(r, llm=llm) for r in rows if _parse_id(r.get("ID")) is not None]
-    summary = store.upsert(records)
-    print(f"[ingest] {os.path.basename(path)}: {summary.upserted} records upserted")
+    records = []
+    for r in rows:
+        if _parse_id(r.get("ID")) is None:
+            continue
+        record = row_to_record(r, llm=llm)
+        if not record.document.strip():
+            # Defensive guard: a blank document would produce a degenerate
+            # embedding, so skip it rather than upsert it.
+            continue
+        records.append(record)
+    skipped = len(rows) - len(records)
+    store_summary = store.upsert(records)
+    summary = UpsertSummary(upserted=store_summary.upserted, skipped=skipped)
+    print(
+        f"[ingest] {os.path.basename(path)}: {summary.upserted} upserted, "
+        f"{summary.skipped} skipped"
+    )
     return summary
 
 

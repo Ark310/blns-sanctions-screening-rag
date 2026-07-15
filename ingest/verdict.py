@@ -1,4 +1,3 @@
-# package marker
 from app.llm import LLMError
 from models.schemas import VerdictLabel
 

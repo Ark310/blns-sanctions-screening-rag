@@ -1,5 +1,5 @@
-# package marker
 import argparse
+import sys
 
 from app.config import get_settings
 from rag.embeddings import Embedder
@@ -7,6 +7,11 @@ from rag.store import CorpusStore
 
 
 def main():
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
     parser = argparse.ArgumentParser(description="Search the historical corpus.")
     parser.add_argument("query", help="free-text query")
     parser.add_argument("-k", type=int, default=None, help="top-k (default from settings)")
@@ -20,7 +25,7 @@ def main():
     results = store.query(args.query, k=k)
     print(f"Corpus size: {store.stats()['count']}. Top {len(results)} for query:\n")
     for r in results:
-        snippet = (r.document[:160] + "…") if len(r.document) > 160 else r.document
+        snippet = (r.document[:160] + "...") if len(r.document) > 160 else r.document
         print(f"  id={r.id}  verdict={r.metadata.get('verdict')}  dist={r.distance:.4f}")
         print(f"    {snippet}\n")
 

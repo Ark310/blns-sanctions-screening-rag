@@ -5,7 +5,7 @@ from ingest.ingest import HEADERS, load_rows, row_to_record, ingest_file, _parse
 from rag.store import CorpusStore
 
 
-def _make_xlsx(path, include_fragment=False):
+def _make_xlsx(path, include_fragment=False, include_blank_doc=False):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Sheet1"
@@ -29,6 +29,13 @@ def _make_xlsx(path, include_fragment=False):
             "cell that spilled onto its own physical row   "
         )
         ws.append(fragment)
+    if include_blank_doc:
+        # Valid numeric ID but every field that feeds build_case_text is
+        # blank, so build_case_text(...) yields "" -- a degenerate row that
+        # must be skipped rather than embedded as an empty document.
+        blank = [None] * len(HEADERS)
+        blank[0] = 9999999
+        ws.append(blank)
     wb.save(path)
 
 
@@ -94,4 +101,17 @@ def test_ingest_file_skips_spillover_fragment_row(tmp_path, fake_embedder):
     store = CorpusStore(str(tmp_path / "chroma_frag"), "coll_frag", fake_embedder)
     summary = ingest_file(str(p), store)
     assert summary.upserted == 1
+    assert summary.skipped >= 1
+    assert store.stats()["count"] == 1
+
+
+def test_ingest_file_skips_blank_document_rows(tmp_path, fake_embedder):
+    p = tmp_path / "s.xlsx"
+    _make_xlsx(p, include_blank_doc=True)
+    store = CorpusStore(str(tmp_path / "chroma_blank"), "coll_blank", fake_embedder)
+    summary = ingest_file(str(p), store)
+    # only the one real row has a non-blank document; the all-blank row
+    # (valid id, empty build_case_text) must be skipped, not embedded.
+    assert summary.upserted == 1
+    assert summary.skipped >= 1
     assert store.stats()["count"] == 1

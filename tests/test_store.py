@@ -44,6 +44,21 @@ def test_upsert_empty(tmp_path, fake_embedder):
     assert s.upsert([]).upserted == 0
 
 
+def test_upsert_dedupes_same_id_within_batch_keeping_last(tmp_path, fake_embedder):
+    """Two records with the same id in ONE upsert call: last one wins."""
+    s = _store(tmp_path, fake_embedder)
+    recs = [
+        CaseRecord(id="1", document="first version stale", metadata={}),
+        CaseRecord(id="1", document="second version wins", metadata={}),
+    ]
+    summary = s.upsert(recs)
+    assert summary.upserted == 1
+    assert s.stats()["count"] == 1
+    results = s.query("second version wins", k=1)
+    assert len(results) == 1
+    assert results[0].document == "second version wins"
+
+
 def test_empty_metadata_round_trip(tmp_path, fake_embedder):
     """Regression test: empty dict metadata should round-trip through upsert/query."""
     s = _store(tmp_path, fake_embedder)
