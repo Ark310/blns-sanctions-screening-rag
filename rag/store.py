@@ -74,3 +74,14 @@ class CorpusStore:
 
     def stats(self) -> dict:
         return {"count": self.collection.count(), "collection": self.collection.name}
+
+    def reset(self) -> None:
+        """Drop and recreate this collection (empty). Used by the eval harness
+        to guarantee a leakage-free corpus on every run."""
+        try:
+            self.client.delete_collection(self.collection.name)
+        except Exception:
+            pass  # collection may not exist yet
+        self.collection = self.client.get_or_create_collection(
+            name=self.collection.name, metadata={"hnsw:space": "cosine"}
+        )

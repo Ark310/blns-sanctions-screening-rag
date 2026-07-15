@@ -68,3 +68,20 @@ def test_empty_metadata_round_trip(tmp_path, fake_embedder):
     assert len(results) == 1
     assert results[0].metadata == {}
     assert isinstance(results[0].metadata, dict)
+
+
+def test_reset_empties_collection_and_allows_reuse(tmp_path, fake_embedder):
+    """reset() must drop stale rows so repeated eval runs stay leakage-free."""
+    s = _store(tmp_path, fake_embedder)
+    recs = [
+        CaseRecord(id="1", document="tax evasion company costa rica", metadata={"verdict": "likely_not_match"}),
+        CaseRecord(id="2", document="pep arts institute germany", metadata={"verdict": "likely_match"}),
+    ]
+    s.upsert(recs)
+    assert s.stats()["count"] == 2
+
+    s.reset()
+    assert s.stats()["count"] == 0
+
+    s.upsert([CaseRecord(id="3", document="fresh row after reset", metadata={})])
+    assert s.stats()["count"] == 1

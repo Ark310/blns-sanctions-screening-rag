@@ -1,13 +1,12 @@
 import argparse
 
 from app.config import get_settings
-from app.deps import build_deps
+from app.llm import LLMClient
 from app.pipeline import adjudicate
 from app.api import row_to_caseinput
-from ingest.ingest import HEADERS, load_rows, _parse_id, row_to_record
+from ingest.ingest import load_rows, _parse_id, row_to_record
 from ingest.verdict import extract_verdict
 from ingest.parse import normalize_text
-from models.schemas import CaseRecord
 from rag.embeddings import Embedder
 from rag.store import CorpusStore
 
@@ -46,12 +45,15 @@ def run_evaluation(source_path, holdout_n, settings, *, llm=None, embedder=None)
 
     embedder = embedder or Embedder(settings.ollama_base_url, settings.embed_model)
     if llm is None:
-        deps = build_deps(settings)
-        llm = deps.llm
+        llm = LLMClient(
+            settings.ollama_base_url, settings.llm_model,
+            temperature=settings.llm_temperature, max_retries=settings.llm_max_retries,
+        )
 
     # Build a leakage-free temp collection from the non-holdout rows.
     eval_collection = f"{settings.collection_name}_eval"
     store = CorpusStore(settings.chroma_dir, eval_collection, embedder)
+    store.reset()  # guarantee no stale rows from a prior run (leakage-free)
     records = []
     for r in corpus_rows:
         rec = row_to_record(r)  # heuristic verdict labeling (offline)
