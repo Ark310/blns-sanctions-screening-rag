@@ -1,9 +1,12 @@
 import hmac
+import os
+import tempfile
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, UploadFile
 
 from app.deps import Deps, get_deps
 from app.pipeline import adjudicate
+from ingest.ingest import HEADERS, load_rows, _parse_id
 from models.adjudication import AdjudicationResult, CaseInput, PrecedentRef
 
 app = FastAPI(
@@ -51,3 +54,50 @@ def adjudicate_endpoint(case: CaseInput,
                         deps: Deps = Depends(get_deps)):
     _check_api_key(x_api_key, deps)
     return adjudicate(case, llm=deps.llm, store=deps.store, settings=deps.settings)
+
+
+def _to_float(v):
+    try:
+        return float(v) if v is not None and str(v).strip() != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def row_to_caseinput(row: dict) -> CaseInput:
+    rid = _parse_id(row.get("ID"))
+    return CaseInput(
+        id=rid,
+        search_fields=row.get("SEARCH_FIELDS"),
+        search_fields_value=row.get("SEARCH_FIELDS_VALUE"),
+        xml_entity_name=row.get("XML_ENTITY_NAME"),
+        xml_best_name=row.get("XML_BEST_NAME"),
+        xml_full_name=row.get("XML_FULL_NAME"),
+        xml_entity_score=_to_float(row.get("XML_ENTITY_SCORE")),
+        xml_score=_to_float(row.get("XML_SCORE")),
+        xml_listing=row.get("XML_LISTING"),
+    )
+
+
+@app.post("/adjudicate/batch", response_model=list[AdjudicationResult])
+def adjudicate_batch(file: UploadFile,
+                     max_rows: int = Query(50, ge=1, le=500),
+                     x_api_key: str | None = Header(default=None),
+                     deps: Deps = Depends(get_deps)):
+    _check_api_key(x_api_key, deps)
+    tmp = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
+    try:
+        tmp.write(file.file.read())
+        tmp.close()
+        rows = load_rows(tmp.name)
+    finally:
+        os.unlink(tmp.name)
+
+    results: list[AdjudicationResult] = []
+    for row in rows:
+        if _parse_id(row.get("ID")) is None:
+            continue
+        if len(results) >= max_rows:
+            break
+        case = row_to_caseinput(row)
+        results.append(adjudicate(case, llm=deps.llm, store=deps.store, settings=deps.settings))
+    return results

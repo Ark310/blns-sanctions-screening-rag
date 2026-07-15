@@ -4,4 +4,5 @@ pydantic-settings>=2.3,<3.0
 chromadb>=0.5.5,<0.6
 openpyxl>=3.1,<4.0
 ftfy>=6.2,<7.0
+python-multipart>=0.0.9,<1.0
 pytest>=8.2,<9.0
