@@ -1,5 +1,3 @@
-import json
-
 from models.adjudication import CaseInput, AdjudicationResult
 from models.schemas import RetrievedCase
 from app.pipeline import parse_case, adjudicate
@@ -71,6 +69,16 @@ def test_short_circuit_clear_when_not_a_match():
     assert store.query_calls == 0          # RAG skipped
     assert llm.calls == 1                    # only match-quality ran
     assert res.id == "X1"
+
+
+def test_weak_low_match_routes_to_review():
+    llm = FakeLLM([{"level": "Low", "is_match": True, "rationale": "weak"}])
+    store = FakeStore([])
+    res = adjudicate(_case(), llm=llm, store=store, settings=_settings())
+    assert res.disposition == "REVIEW"
+    assert store.query_calls == 0            # RAG skipped
+    assert llm.calls == 1                    # only match-quality ran
+    assert res.confidence == 0.4
 
 
 def test_review_when_genuine_match_but_no_similar_precedent():

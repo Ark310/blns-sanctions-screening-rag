@@ -11,6 +11,7 @@ from app.prompts import (
 
 CLEAR_CONFIDENCE = 0.9
 NO_PRECEDENT_CONFIDENCE = 0.5
+WEAK_MATCH_CONFIDENCE = 0.4
 
 
 def parse_case(case: CaseInput) -> ParsedCase:
@@ -52,7 +53,7 @@ def adjudicate(case, *, llm, store, settings) -> AdjudicationResult:
     mq: MatchQuality = llm.chat_json(*match_quality_prompt(parsed), MatchQuality)
     trace.append(f"match_quality: level={mq.level} is_match={mq.is_match}")
 
-    if not mq.is_match or mq.level == "Low":
+    if not mq.is_match:
         trace.append("gate: not a genuine match -> CLEAR (RAG skipped)")
         return AdjudicationResult(
             id=case.id, disposition="CLEAR", confidence=CLEAR_CONFIDENCE,
@@ -60,13 +61,24 @@ def adjudicate(case, *, llm, store, settings) -> AdjudicationResult:
             + mq.rationale, trace=trace,
         )
 
+    if mq.level == "Low":
+        trace.append("gate: weak (Low) match -> REVIEW")
+        return AdjudicationResult(
+            id=case.id, disposition="REVIEW", confidence=WEAK_MATCH_CONFIDENCE,
+            match_quality=mq,
+            rationale="Low-confidence match to the listed entity — routed to human review. "
+            + mq.rationale, trace=trace,
+        )
+
     retrieved = store.query(parsed.query_text, settings.top_k)
+    retrieved_ids = {r.id for r in retrieved}
     precedents = _precedents(retrieved)
     trace.append(f"rag: retrieved {len(precedents)} candidate precedent(s)")
 
     sj: SimilarityJudgment = llm.chat_json(
         *similarity_judge_prompt(parsed, retrieved), SimilarityJudgment
     )
+    sj.similar_case_ids = [c for c in sj.similar_case_ids if c in retrieved_ids]
     trace.append(f"similarity: are_any_similar={sj.are_any_similar}")
 
     if not sj.are_any_similar:
@@ -81,7 +93,6 @@ def adjudicate(case, *, llm, store, settings) -> AdjudicationResult:
     fd: FinalDisposition = llm.chat_json(
         *final_disposition_prompt(parsed, mq, retrieved, sj), FinalDisposition
     )
-    retrieved_ids = {r.id for r in retrieved}
     cited = [cid for cid in fd.cited_case_ids if cid in retrieved_ids]
     trace.append(f"final: disposition={fd.disposition} confidence={fd.confidence}")
     return AdjudicationResult(

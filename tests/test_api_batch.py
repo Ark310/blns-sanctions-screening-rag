@@ -64,6 +64,35 @@ def test_batch_adjudicates_valid_rows_only(monkeypatch):
     app.dependency_overrides.clear()
 
 
+def test_batch_isolates_per_row_failures(monkeypatch):
+    deps = FakeDeps(settings=Settings(_env_file=None), llm=object(), store=object())
+    app.dependency_overrides[get_deps] = lambda: deps
+    mq = MatchQuality(level="Low", is_match=False, rationale="x")
+    import app.api as api_mod
+
+    def _fake_adjudicate(case, *, llm, store, settings):
+        if case.id == "1001":
+            raise RuntimeError("boom")
+        return AdjudicationResult(id=case.id, disposition="CLEAR", confidence=0.9,
+                                   match_quality=mq, rationale="c", trace=[])
+
+    monkeypatch.setattr(api_mod, "adjudicate", _fake_adjudicate)
+    client = TestClient(app)
+    files = {"file": ("cases.xlsx", _xlsx_bytes(n_valid=2, include_fragment=False),
+                      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    r = client.post("/adjudicate/batch", files=files)
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body) == 2
+    assert {b["id"] for b in body} == {"1000", "1001"}
+    failed = next(b for b in body if b["id"] == "1001")
+    assert failed["disposition"] == "REVIEW"
+    assert failed["confidence"] == 0.0
+    ok = next(b for b in body if b["id"] == "1000")
+    assert ok["disposition"] == "CLEAR"
+    app.dependency_overrides.clear()
+
+
 def test_batch_respects_max_rows(monkeypatch):
     deps = FakeDeps(settings=Settings(_env_file=None), llm=object(), store=object())
     app.dependency_overrides[get_deps] = lambda: deps

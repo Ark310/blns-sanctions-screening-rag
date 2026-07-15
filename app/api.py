@@ -6,8 +6,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, UploadFile
 
 from app.deps import Deps, get_deps
 from app.pipeline import adjudicate
-from ingest.ingest import HEADERS, load_rows, _parse_id
-from models.adjudication import AdjudicationResult, CaseInput, PrecedentRef
+from ingest.ingest import load_rows, _parse_id
+from models.adjudication import AdjudicationResult, CaseInput, MatchQuality, PrecedentRef
 
 app = FastAPI(
     title="BLNS Alert Adjudication (advisory)",
@@ -86,11 +86,16 @@ def adjudicate_batch(file: UploadFile,
     _check_api_key(x_api_key, deps)
     tmp = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
     try:
-        tmp.write(file.file.read())
-        tmp.close()
+        try:
+            tmp.write(file.file.read())
+        finally:
+            tmp.close()
         rows = load_rows(tmp.name)
     finally:
-        os.unlink(tmp.name)
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
 
     results: list[AdjudicationResult] = []
     for row in rows:
@@ -99,5 +104,17 @@ def adjudicate_batch(file: UploadFile,
         if len(results) >= max_rows:
             break
         case = row_to_caseinput(row)
-        results.append(adjudicate(case, llm=deps.llm, store=deps.store, settings=deps.settings))
+        try:
+            results.append(
+                adjudicate(case, llm=deps.llm, store=deps.store, settings=deps.settings)
+            )
+        except Exception as e:
+            results.append(AdjudicationResult(
+                id=case.id, disposition="REVIEW", confidence=0.0,
+                match_quality=MatchQuality(level="Low", is_match=False,
+                                           rationale="adjudication error"),
+                rationale=f"Adjudication failed for this row ({type(e).__name__}); "
+                          "routed to human review.",
+                trace=["error: adjudication raised"],
+            ))
     return results
