@@ -1,10 +1,11 @@
+import pytest
 import openpyxl
 
-from ingest.ingest import HEADERS, load_rows, row_to_record, ingest_file
+from ingest.ingest import HEADERS, load_rows, row_to_record, ingest_file, _parse_id
 from rag.store import CorpusStore
 
 
-def _make_xlsx(path):
+def _make_xlsx(path, include_fragment=False):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Sheet1"
@@ -21,6 +22,13 @@ def _make_xlsx(path):
         "ADVERSE MEDIA, LIKELY NOT A MATCH, DIFFERENT LOCATION",
     ])
     ws.append([None] * len(HEADERS))  # empty row must be skipped
+    if include_fragment:
+        fragment = [None] * len(HEADERS)
+        fragment[0] = (
+            "nesota Country: USA   Notes: continuation of a wrapped remarks "
+            "cell that spilled onto its own physical row   "
+        )
+        ws.append(fragment)
     wb.save(path)
 
 
@@ -55,3 +63,35 @@ def test_ingest_file_populates_store(tmp_path, fake_embedder):
     assert store.stats()["count"] == 1
     hits = store.query("tax evasion costa rica", k=1)
     assert hits[0].metadata["verdict"] == "likely_not_match"
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (5100101, "5100101"),
+        (5100101.0, "5100101"),
+        ("5100101", "5100101"),
+        ("5100101.0", "5100101"),
+        ("nesota Country: USA   Notes: continuation of a wrapped remarks cell", None),
+        (None, None),
+    ],
+)
+def test_parse_id(value, expected):
+    assert _parse_id(value) == expected
+
+
+def test_load_rows_includes_spillover_fragment_row_as_raw_row(tmp_path):
+    p = tmp_path / "s.xlsx"
+    _make_xlsx(p, include_fragment=True)
+    rows = load_rows(str(p))
+    assert len(rows) == 2
+    assert rows[1]["ID"].startswith("nesota Country")
+
+
+def test_ingest_file_skips_spillover_fragment_row(tmp_path, fake_embedder):
+    p = tmp_path / "s.xlsx"
+    _make_xlsx(p, include_fragment=True)
+    store = CorpusStore(str(tmp_path / "chroma_frag"), "coll_frag", fake_embedder)
+    summary = ingest_file(str(p), store)
+    assert summary.upserted == 1
+    assert store.stats()["count"] == 1

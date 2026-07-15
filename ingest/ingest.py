@@ -41,6 +41,24 @@ def load_rows(path: str) -> list[dict]:
     return out
 
 
+def _parse_id(value) -> str | None:
+    """Normalize an xlsx 'ID' cell to a canonical string id.
+
+    Handles openpyxl float-typed ids (e.g. 5100101.0) and rejects
+    non-numeric spillover-fragment text (continuation rows of a wrapped
+    multi-line cell) by returning None.
+    """
+    if value is None:
+        return None
+    try:
+        f = float(str(value).strip())
+    except ValueError:
+        return None
+    if f != int(f):
+        return None
+    return str(int(f))
+
+
 def row_to_record(row: dict, llm=None) -> CaseRecord:
     search = parse_search_fields(row.get("SEARCH_FIELDS"), row.get("SEARCH_FIELDS_VALUE"))
     matched = [
@@ -61,12 +79,12 @@ def row_to_record(row: dict, llm=None) -> CaseRecord:
         "reference_no": listing.get("reference_no") or "",
         "remarks": remarks,
     }
-    return CaseRecord(id=str(row.get("ID")), document=document, metadata=metadata)
+    return CaseRecord(id=_parse_id(row.get("ID")), document=document, metadata=metadata)
 
 
 def ingest_file(path: str, store, llm=None) -> UpsertSummary:
     rows = load_rows(path)
-    records = [row_to_record(r, llm=llm) for r in rows if r.get("ID") is not None]
+    records = [row_to_record(r, llm=llm) for r in rows if _parse_id(r.get("ID")) is not None]
     summary = store.upsert(records)
     print(f"[ingest] {os.path.basename(path)}: {summary.upserted} records upserted")
     return summary
