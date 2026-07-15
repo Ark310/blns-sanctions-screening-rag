@@ -13,13 +13,13 @@ def test_build_deps_constructs_components():
 
 
 def test_require_api_key_noop_when_unset():
-    s = Settings(_env_file=None, BLNS_API_KEY="")
+    s = Settings(_env_file=None, api_key="")
     # should not raise
     require_api_key(x_api_key=None, settings=s)
 
 
 def test_require_api_key_enforced_when_set():
-    s = Settings(_env_file=None, BLNS_API_KEY="test-key")
+    s = Settings(_env_file=None, api_key="test-key")
     require_api_key(x_api_key="test-key", settings=s)  # ok
     with pytest.raises(HTTPException) as exc:
         require_api_key(x_api_key="wrong", settings=s)
