@@ -1,0 +1,57 @@
+import openpyxl
+
+from ingest.ingest import HEADERS, load_rows, row_to_record, ingest_file
+from rag.store import CorpusStore
+
+
+def _make_xlsx(path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sheet1"
+    ws.append(HEADERS)
+    ws.append([
+        5100101, 510202, 5100303,
+        "Beneficiary Name,Beneficiary Country,Beneficiary City",
+        "ACME CORP,COSTA RICA,SAN JOSE",
+        "Transportes del Sol, S.A.", 99, "Transportes del Sol, S.A.",
+        "Transportes del Sol, S.A.", 98,
+        "WorldCompliance", "2/24/2026",
+        "Entity   Name: Transportes del Sol, S.A.   Reference No.:4200101   "
+        "Notes:raided for tax evasion.   Country: Costa Rica   ",
+        "ADVERSE MEDIA, LIKELY NOT A MATCH, DIFFERENT LOCATION",
+    ])
+    ws.append([None] * len(HEADERS))  # empty row must be skipped
+    wb.save(path)
+
+
+def test_load_rows_skips_empty(tmp_path):
+    p = tmp_path / "s.xlsx"
+    _make_xlsx(p)
+    rows = load_rows(str(p))
+    assert len(rows) == 1
+    assert rows[0]["ID"] == 5100101
+
+
+def test_row_to_record_builds_document_and_metadata(tmp_path):
+    p = tmp_path / "s.xlsx"
+    _make_xlsx(p)
+    row = load_rows(str(p))[0]
+    rec = row_to_record(row)
+    assert rec.id == "5100101"
+    assert "Transportes del Sol" in rec.document
+    assert "tax evasion" in rec.document.lower()
+    assert rec.metadata["verdict"] == "likely_not_match"
+    assert "different location" in rec.metadata["tags"]
+    assert rec.metadata["reference_no"] == "4200101"
+    assert "LIKELY NOT A MATCH" in rec.metadata["remarks"]
+
+
+def test_ingest_file_populates_store(tmp_path, fake_embedder):
+    p = tmp_path / "s.xlsx"
+    _make_xlsx(p)
+    store = CorpusStore(str(tmp_path / "chroma"), "coll", fake_embedder)
+    summary = ingest_file(str(p), store)
+    assert summary.upserted == 1
+    assert store.stats()["count"] == 1
+    hits = store.query("tax evasion costa rica", k=1)
+    assert hits[0].metadata["verdict"] == "likely_not_match"
