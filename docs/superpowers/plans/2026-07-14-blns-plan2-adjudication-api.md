@@ -751,13 +751,13 @@ def test_build_deps_constructs_components():
 
 
 def test_require_api_key_noop_when_unset():
-    s = Settings(_env_file=None, BLNS_API_KEY="")
+    s = Settings(_env_file=None, api_key="")
     # should not raise
     require_api_key(x_api_key=None, settings=s)
 
 
 def test_require_api_key_enforced_when_set():
-    s = Settings(_env_file=None, BLNS_API_KEY="test-key")
+    s = Settings(_env_file=None, api_key="test-key")
     require_api_key(x_api_key="test-key", settings=s)  # ok
     with pytest.raises(HTTPException) as exc:
         require_api_key(x_api_key="wrong", settings=s)
@@ -933,7 +933,7 @@ def test_adjudicate(monkeypatch):
 
 
 def test_api_key_enforced(monkeypatch):
-    deps = FakeDeps(settings=Settings(_env_file=None, BLNS_API_KEY="test-key"),
+    deps = FakeDeps(settings=Settings(_env_file=None, api_key="test-key"),
                     llm=FakeLLM(), store=FakeStore())
     app.dependency_overrides[get_deps] = lambda: deps
     client = TestClient(app)
@@ -1503,6 +1503,6 @@ Note: `storage/` (including the `_eval` collection) and `.env` remain gitignored
 
 **Placeholder scan:** No TBD/TODO; every code step has complete code. ✓
 
-**Type consistency:** `CaseInput`, `ParsedCase`, `MatchQuality`, `SimilarityJudgment`, `FinalDisposition`, `RiskClassification`, `PrecedentRef`, `AdjudicationResult` used consistently across Tasks 1–9. `adjudicate(case, *, llm, store, settings)` signature identical in pipeline (Task 4), api (Tasks 6,7), evaluate (Task 8). `store.query(text, k)` matches Plan-1 `CorpusStore.query(text, k, where=None)`. `llm.chat_json(system, user, schema)` matches Plan-1 `LLMClient.chat_json`. `load_rows`/`_parse_id`/`HEADERS`/`row_to_record` imported from Plan-1 `ingest.ingest` as they exist. `Settings(_env_file=None, BLNS_API_KEY=...)` matches Plan-1 env-prefix config. ✓
+**Type consistency:** `CaseInput`, `ParsedCase`, `MatchQuality`, `SimilarityJudgment`, `FinalDisposition`, `RiskClassification`, `PrecedentRef`, `AdjudicationResult` used consistently across Tasks 1–9. `adjudicate(case, *, llm, store, settings)` signature identical in pipeline (Task 4), api (Tasks 6,7), evaluate (Task 8). `store.query(text, k)` matches Plan-1 `CorpusStore.query(text, k, where=None)`. `llm.chat_json(system, user, schema)` matches Plan-1 `LLMClient.chat_json`. `load_rows`/`_parse_id`/`HEADERS`/`row_to_record` imported from Plan-1 `ingest.ingest` as they exist. `Settings(_env_file=None, api_key=...)` uses the pydantic field name (init kwargs are field names, not env-prefixed). ✓
 
 **Known follow-ups (not blocking Plan 2):** the `evaluate.py` expected-disposition mapping is a heuristic proxy (historical REMARKS aren't clean FLAG/REVIEW/CLEAR labels) — the agreement rate is directional, not ground truth; documented in Task 9 Step 7. `require_api_key` (Task 5) is unit-tested and available but the API uses an inline `_check_api_key` reading `deps.settings` so one dependency override controls tests.
