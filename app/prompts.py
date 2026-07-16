@@ -1,4 +1,4 @@
-from models.adjudication import ParsedCase, MatchQuality, SimilarityJudgment
+from models.adjudication import ParsedCase, MatchQuality, RiskClassification, SimilarityJudgment
 from models.schemas import RetrievedCase
 
 MAX_NOTES = 2000
@@ -112,7 +112,7 @@ def risk_classification_prompt(parsed: ParsedCase) -> tuple[str, str]:
     return system, user
 
 
-def disposition_no_precedent_prompt(parsed: ParsedCase, match: MatchQuality, risk) -> tuple[str, str]:
+def disposition_no_precedent_prompt(parsed: ParsedCase, match: MatchQuality, risk: RiskClassification) -> tuple[str, str]:
     system = (
         "You produce an ADVISORY disposition for a GENUINE watchlist match for which "
         "NO comparable historical precedent was found. Without a precedent you must "
@@ -134,7 +134,7 @@ def disposition_no_precedent_prompt(parsed: ParsedCase, match: MatchQuality, ris
     return system, user
 
 
-def final_disposition_prompt(parsed: ParsedCase, match: MatchQuality, risk,
+def final_disposition_prompt(parsed: ParsedCase, match: MatchQuality, risk: RiskClassification,
                              retrieved: list[RetrievedCase],
                              judged: SimilarityJudgment) -> tuple[str, str]:
     system = (

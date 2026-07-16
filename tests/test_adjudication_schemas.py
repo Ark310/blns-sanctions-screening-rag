@@ -55,8 +55,7 @@ def test_similarity_judgment_coerces_integer_case_ids():
 
 def test_final_disposition_coerces_integer_cited_ids():
     fd = FinalDisposition.model_validate(
-        {"disposition": "FLAG", "confidence": 0.7, "risk_category": "PEP",
-         "risk_level": "High", "cited_case_ids": [5100101], "rationale": "r"}
+        {"disposition": "FLAG", "confidence": 0.7, "cited_case_ids": [5100101], "rationale": "r"}
     )
     assert fd.cited_case_ids == ["5100101"]
 

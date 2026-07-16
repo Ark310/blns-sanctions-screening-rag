@@ -129,12 +129,6 @@ def test_full_path_with_precedent_uses_given_risk():
 
 def test_cited_ids_filtered_to_retrieved_set():
     retrieved = [RetrievedCase(id="11", document="d", distance=0.3, metadata={"verdict": "pep"})]
-    llm = FakeLLM([
-        {"level": "High", "is_match": True, "rationale": "a"},
-        _risk("PEP", "High"),
-        {"similar_case_ids": ["11"], "are_any_similar": True, "rationale": "b"},
-        {"disposition": "FLAG", "confidence": 0.7, "cited_case_ids": ["11", "999-hallucinated"], "rationale": "c"},
-    ])
     res = adjudicate(_case(), llm=FakeLLM([
         {"level": "High", "is_match": True, "rationale": "a"},
         _risk("PEP", "High"),
