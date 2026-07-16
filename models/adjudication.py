@@ -90,3 +90,14 @@ class AdjudicationResult(BaseModel):
         if self.match_quality.is_match and self.risk is None:
             raise ValueError("risk must be populated when match_quality.is_match is true")
         return self
+
+
+class BlockingCheck(BaseModel):
+    name: str
+    result: Literal["pass", "fail", "unknown"]
+    detail: str
+
+
+class BlockingResult(BaseModel):
+    checks: list["BlockingCheck"] = Field(default_factory=list)
+    summary: str = ""
