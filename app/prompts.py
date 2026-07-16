@@ -22,12 +22,16 @@ RISK_CATEGORY_GUIDE = (
 
 def _listing_block(listing: dict) -> str:
     notes = (listing.get("notes") or "")[:MAX_NOTES]
+    raw = (listing.get("raw") or "")[:MAX_NOTES]
     lines = [
         f"Listed name: {listing.get('listed_name') or 'n/a'}",
         f"Listing countries: {', '.join(listing.get('countries') or []) or 'n/a'}",
         f"AKAs: {', '.join(listing.get('akas') or []) or 'n/a'}",
         f"Position: {listing.get('position') or 'n/a'}",
         f"Notes: {notes or 'n/a'}",
+        # Full verbatim listing so the model never misses risk-bearing fields
+        # (e.g. a "Reason:" line) that the structured parse doesn't extract.
+        f"Full listing text: {raw or 'n/a'}",
     ]
     return "\n".join(lines)
 

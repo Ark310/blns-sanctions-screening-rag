@@ -107,3 +107,18 @@ def test_final_disposition_prompt_has_precedent_consensus_rule():
     # cleared-history should weigh against FLAG unless risk is high
     assert "likely_not_match" in s
     assert "high" in s and ("flag" in s and "review" in s)
+
+
+def test_risk_prompt_includes_raw_listing_reason_field():
+    # Risk-bearing "Reason:" lines that parse_listing doesn't extract must still
+    # reach the model via the full verbatim listing text.
+    from models.adjudication import ParsedCase
+    parsed = ParsedCase(
+        search={"raw": "John Michael Smith"},
+        matched_names=["John Michael Smith"],
+        listing={"raw": "Entity Type: Individual. Reason: Terrorism Financing. Listed: 2019-03-11.",
+                 "listed_name": None, "countries": [], "akas": [], "position": None, "notes": None},
+        query_text="q", xml_score=98.0,
+    )
+    _, user = risk_classification_prompt(parsed)
+    assert "Terrorism Financing" in user
