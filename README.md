@@ -44,5 +44,9 @@ machines on your local network:
 leakage-free corpus from the rest, adjudicates the held-out cases, and reports
 agreement with the analysts' historical verdicts.
 
+> Accuracy caveat: `evaluate.py`'s "expected" verdicts are keyword-extracted from
+> free-text REMARKS, not curated labels — the agreement rate is directional (good
+> for before/after tuning comparisons), not an authoritative accuracy figure.
+
 > Note: `GET /search` and adjudication responses include counterparty/listing
 > text (PII). Do not redirect API output into shared or committed logs.

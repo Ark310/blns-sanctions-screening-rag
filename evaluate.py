@@ -1,3 +1,10 @@
+"""Validation harness for the BLNS adjudication pipeline.
+
+CAVEAT — directional, not authoritative: the "expected" disposition is derived by
+a keyword heuristic over free-text analyst REMARKS (see ingest.verdict), not from
+curated labels. Treat the agreement rate as a directional signal for tuning, not a
+precise accuracy figure. A curated gold set would be needed for an authoritative number.
+"""
 import argparse
 
 from app.config import get_settings
