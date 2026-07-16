@@ -93,3 +93,21 @@ def test_result_allows_null_risk_for_non_match():
     res = AdjudicationResult(disposition="CLEAR", confidence=0.9, match_quality=mq_no,
                              risk=None, rationale="not a match", trace=[])
     assert res.risk is None
+
+
+def test_prompt_overrides_all_optional():
+    from models.adjudication import PromptOverrides, HybridAdjudicateRequest, CaseInput
+    o = PromptOverrides()
+    assert o.match_quality is None and o.final_disposition is None
+    req = HybridAdjudicateRequest(case=CaseInput(id="x"))
+    assert req.case.id == "x"
+    assert req.prompts.risk_classification is None
+
+
+def test_hybrid_request_accepts_overrides():
+    from models.adjudication import PromptOverrides, HybridAdjudicateRequest, CaseInput
+    req = HybridAdjudicateRequest(
+        case=CaseInput(id="x"),
+        prompts=PromptOverrides(match_quality="Custom match instruction"),
+    )
+    assert req.prompts.match_quality == "Custom match instruction"

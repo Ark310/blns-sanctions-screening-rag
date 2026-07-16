@@ -26,6 +26,19 @@ class CaseInput(BaseModel):
     xml_listing: str | None = None
 
 
+class PromptOverrides(BaseModel):
+    match_quality: str | None = None
+    risk_classification: str | None = None
+    similarity_judge: str | None = None
+    no_precedent_disposition: str | None = None
+    final_disposition: str | None = None
+
+
+class HybridAdjudicateRequest(BaseModel):
+    case: CaseInput
+    prompts: PromptOverrides = Field(default_factory=PromptOverrides)
+
+
 class ParsedCase(BaseModel):
     search: dict
     matched_names: list[str]
