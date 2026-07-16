@@ -96,3 +96,14 @@ def test_final_disposition_prompt_takes_and_shows_risk():
     system, user = final_disposition_prompt(_parsed(), mq, risk, _retrieved(), sj)
     assert "PEP" in user  # given risk surfaced (not re-derived)
     assert "11" in user
+
+
+def test_final_disposition_prompt_has_precedent_consensus_rule():
+    mq = MatchQuality(level="High", is_match=True, rationale="aligned")
+    risk = RiskClassification(category="Adverse Media", level="Low", rationale="news")
+    sj = SimilarityJudgment(similar_case_ids=["11"], are_any_similar=True, rationale="same")
+    system, _ = final_disposition_prompt(_parsed(), mq, risk, _retrieved(), sj)
+    s = system.lower()
+    # cleared-history should weigh against FLAG unless risk is high
+    assert "likely_not_match" in s
+    assert "high" in s and ("flag" in s and "review" in s)

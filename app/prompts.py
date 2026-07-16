@@ -135,7 +135,14 @@ def final_disposition_prompt(parsed: ParsedCase, match: MatchQuality, risk,
         "risk. Using the match assessment, the given risk, and the cited similar PAST "
         "decisions, recommend one of FLAG, REVIEW, or CLEAR. Cite the past case_ids "
         "you relied on, using ONLY ids from the provided list. If the evidence is weak "
-        "or conflicting, prefer REVIEW. Reason only from the provided facts, the given "
+        "or conflicting, prefer REVIEW. "
+        "Precedent-consensus rule: if all or most of the cited precedents were "
+        "historically dispositioned likely_not_match (analyst-cleared), weigh that "
+        "strongly toward CLEAR or REVIEW rather than FLAG — UNLESS the given risk "
+        "severity is High (e.g. a confirmed Sanctions/BIS/Terrorism match), in which "
+        "case default to REVIEW (not FLAG) so a human still confirms. Do not FLAG "
+        "solely on the listing's risk when the comparable history is consistently cleared. "
+        "Reason only from the provided facts, the given "
         "risk, and the cited cases; never fabricate. Respond with ONLY a JSON object: "
         '{"disposition": "FLAG"|"REVIEW"|"CLEAR", "confidence": 0.0-1.0, '
         '"cited_case_ids": [ids], "rationale": "..."}.'
