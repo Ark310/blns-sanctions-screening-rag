@@ -1,9 +1,17 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Disposition = Literal["FLAG", "REVIEW", "CLEAR"]
 Level = Literal["High", "Medium", "Low"]
+RiskCategory = Literal[
+    "Sanctions/BIS/Terrorism",
+    "PEP",
+    "Unauthorized Bank",
+    "Regulatory/SOE/FATF",
+    "Adverse Media",
+    "Other",
+]
 
 
 class CaseInput(BaseModel):
@@ -44,8 +52,9 @@ class SimilarityJudgment(BaseModel):
 
 
 class RiskClassification(BaseModel):
-    category: str
+    category: RiskCategory
     level: Level
+    rationale: str
 
 
 class FinalDisposition(BaseModel):
@@ -53,8 +62,6 @@ class FinalDisposition(BaseModel):
     model_config = ConfigDict(coerce_numbers_to_str=True)
     disposition: Disposition
     confidence: float = Field(ge=0.0, le=1.0)
-    risk_category: str
-    risk_level: Level
     cited_case_ids: list[str] = Field(default_factory=list)
     rationale: str
 
@@ -77,3 +84,9 @@ class AdjudicationResult(BaseModel):
     cited_case_ids: list[str] = Field(default_factory=list)
     rationale: str
     trace: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _risk_required_when_matched(self):
+        if self.match_quality.is_match and self.risk is None:
+            raise ValueError("risk must be populated when match_quality.is_match is true")
+        return self

@@ -60,69 +60,85 @@ def _case():
                      xml_listing="Name: Acme S.A.   Notes:tax evasion.   Country: Costa Rica   ")
 
 
+def _risk(cat="Adverse Media", level="Medium"):
+    return {"category": cat, "level": level, "rationale": "risk reason"}
+
+
 def test_short_circuit_clear_when_not_a_match():
     llm = FakeLLM([{"level": "Low", "is_match": False, "rationale": "company vs individual"}])
     store = FakeStore([])
     res = adjudicate(_case(), llm=llm, store=store, settings=_settings())
-    assert isinstance(res, AdjudicationResult)
     assert res.disposition == "CLEAR"
-    assert store.query_calls == 0          # RAG skipped
-    assert llm.calls == 1                    # only match-quality ran
-    assert res.id == "X1"
+    assert res.risk is None
+    assert store.query_calls == 0
+    assert llm.calls == 1          # only match-quality; no risk call for a non-match
 
 
-def test_weak_low_match_routes_to_review():
-    llm = FakeLLM([{"level": "Low", "is_match": True, "rationale": "weak"}])
+def test_weak_low_match_runs_risk_and_reviews_without_rag():
+    llm = FakeLLM([
+        {"level": "Low", "is_match": True, "rationale": "weak but same entity"},
+        _risk("PEP", "Medium"),
+        {"disposition": "REVIEW", "confidence": 0.45, "cited_case_ids": [], "rationale": "weak match"},
+    ])
     store = FakeStore([])
     res = adjudicate(_case(), llm=llm, store=store, settings=_settings())
     assert res.disposition == "REVIEW"
-    assert store.query_calls == 0            # RAG skipped
-    assert llm.calls == 1                    # only match-quality ran
-    assert res.confidence == 0.4
+    assert res.risk is not None and res.risk.category == "PEP"   # risk populated
+    assert res.confidence == 0.45                                 # LLM-derived, not constant
+    assert store.query_calls == 0                                 # RAG skipped for Low
+    assert llm.calls == 3                                         # match + risk + no-precedent disposition
 
 
-def test_review_when_genuine_match_but_no_similar_precedent():
+def test_no_precedent_populates_risk_and_reviews():
     retrieved = [RetrievedCase(id="9", document="unrelated", distance=0.9,
                                metadata={"verdict": "likely_not_match"})]
     llm = FakeLLM([
         {"level": "High", "is_match": True, "rationale": "names align"},
+        _risk("Sanctions/BIS/Terrorism", "High"),
         {"similar_case_ids": [], "are_any_similar": False, "rationale": "no precedent"},
+        {"disposition": "REVIEW", "confidence": 0.8, "cited_case_ids": [], "rationale": "SDN, no precedent -> urgent review"},
     ])
     store = FakeStore(retrieved)
     res = adjudicate(_case(), llm=llm, store=store, settings=_settings())
     assert res.disposition == "REVIEW"
+    assert res.risk.category == "Sanctions/BIS/Terrorism" and res.risk.level == "High"
+    assert res.confidence == 0.8
     assert store.query_calls == 1
-    assert llm.calls == 2                    # match + similarity, no final disposition
+    assert llm.calls == 4          # match + risk + similarity + no-precedent disposition
     assert len(res.precedents) == 1
+    assert res.cited_case_ids == []
 
 
-def test_full_path_final_disposition():
-    retrieved = [
-        RetrievedCase(id="11", document="past tax evasion co", distance=0.30,
-                      metadata={"verdict": "likely_not_match", "remarks": "different location"}),
-    ]
+def test_full_path_with_precedent_uses_given_risk():
+    retrieved = [RetrievedCase(id="11", document="past tax evasion co", distance=0.30,
+                               metadata={"verdict": "likely_not_match", "remarks": "different location"})]
     llm = FakeLLM([
         {"level": "High", "is_match": True, "rationale": "aligned"},
+        _risk("Adverse Media", "Low"),
         {"similar_case_ids": ["11"], "are_any_similar": True, "rationale": "same pattern"},
-        {"disposition": "CLEAR", "confidence": 0.8, "risk_category": "Adverse Media",
-         "risk_level": "Low", "cited_case_ids": ["11"], "rationale": "precedent cleared"},
+        {"disposition": "CLEAR", "confidence": 0.82, "cited_case_ids": ["11"], "rationale": "cleared precedent"},
     ])
     store = FakeStore(retrieved)
     res = adjudicate(_case(), llm=llm, store=store, settings=_settings())
     assert res.disposition == "CLEAR"
-    assert res.confidence == 0.8
-    assert res.risk.category == "Adverse Media"
+    assert res.confidence == 0.82
+    assert res.risk.category == "Adverse Media"     # from the risk step, not the disposition
     assert res.cited_case_ids == ["11"]
-    assert llm.calls == 3
+    assert llm.calls == 4
 
 
 def test_cited_ids_filtered_to_retrieved_set():
     retrieved = [RetrievedCase(id="11", document="d", distance=0.3, metadata={"verdict": "pep"})]
     llm = FakeLLM([
         {"level": "High", "is_match": True, "rationale": "a"},
+        _risk("PEP", "High"),
         {"similar_case_ids": ["11"], "are_any_similar": True, "rationale": "b"},
-        {"disposition": "FLAG", "confidence": 0.7, "risk_category": "PEP", "risk_level": "High",
-         "cited_case_ids": ["11", "999-hallucinated"], "rationale": "c"},
+        {"disposition": "FLAG", "confidence": 0.7, "cited_case_ids": ["11", "999-hallucinated"], "rationale": "c"},
     ])
-    res = adjudicate(_case(), llm=llm, store=FakeStore(retrieved), settings=_settings())
-    assert res.cited_case_ids == ["11"]      # invented id dropped
+    res = adjudicate(_case(), llm=FakeLLM([
+        {"level": "High", "is_match": True, "rationale": "a"},
+        _risk("PEP", "High"),
+        {"similar_case_ids": ["11"], "are_any_similar": True, "rationale": "b"},
+        {"disposition": "FLAG", "confidence": 0.7, "cited_case_ids": ["11", "999-hallucinated"], "rationale": "c"},
+    ]), store=FakeStore(retrieved), settings=_settings())
+    assert res.cited_case_ids == ["11"]

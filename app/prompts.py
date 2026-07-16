@@ -3,6 +3,22 @@ from models.schemas import RetrievedCase
 
 MAX_NOTES = 2000
 
+RISK_CATEGORY_GUIDE = (
+    "Risk categories (choose exactly one):\n"
+    "- Sanctions/BIS/Terrorism: OFAC/UN/EU sanctions, SDN/SDGT designations, "
+    "terrorism financing, or BIS/export-control denied parties. Highest severity when confirmed.\n"
+    "- PEP: a politically exposed person — senior government/state official, "
+    "state-owned-enterprise executive, or their close associate/family.\n"
+    "- Unauthorized Bank: unlicensed or unauthorized financial institution / shell bank.\n"
+    "- Regulatory/SOE/FATF: regulatory enforcement action, state-owned enterprise "
+    "status, or FATF high-risk-jurisdiction concern (that is NOT adverse media).\n"
+    "- Adverse Media: negative news not covered above — fraud, tax evasion, drug or "
+    "human trafficking, corruption, money-laundering allegations, criminal charges/convictions.\n"
+    "- Other: none of the above, or insufficient information to classify.\n"
+    "Severity: confirmed sanctions/terrorism/SDN -> High; PEP or serious criminal "
+    "adverse media -> Medium/High; minor or dated adverse media -> Low/Medium."
+)
+
 
 def _listing_block(listing: dict) -> str:
     notes = (listing.get("notes") or "")[:MAX_NOTES]
@@ -75,33 +91,64 @@ def similarity_judge_prompt(parsed: ParsedCase, retrieved: list[RetrievedCase]) 
     return system, user
 
 
-def final_disposition_prompt(parsed: ParsedCase, match: MatchQuality,
-                             retrieved: list[RetrievedCase],
-                             judged: SimilarityJudgment) -> tuple[str, str]:
+def risk_classification_prompt(parsed: ParsedCase) -> tuple[str, str]:
     system = (
-        "You produce an ADVISORY disposition for a human compliance analyst. Using "
-        "the match assessment, the listing (for risk), and the cited similar PAST "
-        "decisions, recommend one of FLAG, REVIEW, or CLEAR. Guidance: a genuine "
-        "match to a high-risk listing (sanctions/BIS/terrorism, PEP, unauthorized "
-        "bank, regulatory/SOE/FATF) → FLAG; medium or uncertain → REVIEW; low risk "
-        "or a strong CLEAR precedent → CLEAR. Cite the past case_ids you relied on, "
-        "using ONLY ids from the provided list. If the evidence is weak or "
-        "conflicting, prefer REVIEW rather than a confident FLAG/CLEAR. Reason only "
-        "from the provided facts and cited cases; never fabricate. Respond with ONLY "
-        'a JSON object: {"disposition": "FLAG"|"REVIEW"|"CLEAR", "confidence": '
-        '0.0-1.0, "risk_category": "...", "risk_level": "High"|"Medium"|"Low", '
-        '"cited_case_ids": [ids], "rationale": "..."}.'
+        "You classify the RISK of a watchlist LISTING. This is independent of "
+        "whether the alert is a true match and independent of any past cases — "
+        "judge the listing on its own content. " + RISK_CATEGORY_GUIDE + " Reason "
+        "ONLY from the listing text provided; do not use outside knowledge. Respond "
+        'with ONLY a JSON object: {"category": one of the categories above, '
+        '"level": "High"|"Medium"|"Low", "rationale": "..."}.'
     )
-    judged_ids = ", ".join(judged.similar_case_ids) if judged.similar_case_ids else "none"
-    header = (
-        "RETRIEVED PAST CASES (the similarity judge marked these case_ids as "
-        f"genuinely comparable: {judged_ids}):"
+    user = "Classify the risk of this listing:\n\n" + _case_block(parsed)
+    return system, user
+
+
+def disposition_no_precedent_prompt(parsed: ParsedCase, match: MatchQuality, risk) -> tuple[str, str]:
+    system = (
+        "You produce an ADVISORY disposition for a GENUINE watchlist match for which "
+        "NO comparable historical precedent was found. Without a precedent you must "
+        "NOT auto-FLAG and must NOT auto-CLEAR — recommend REVIEW so a human "
+        "confirms. Set confidence to reflect how strongly this warrants prioritized "
+        "human attention: a high-severity risk (e.g. Sanctions/BIS/Terrorism) genuine "
+        "match should get HIGH confidence (it needs urgent review); a low-severity "
+        "risk should get lower confidence. Reason only from the provided fields and "
+        'the given risk. Respond with ONLY a JSON object: {"disposition": "REVIEW", '
+        '"confidence": 0.0-1.0, "cited_case_ids": [], "rationale": "..."}.'
     )
     user = (
         "CURRENT ALERT:\n" + _case_block(parsed)
         + f"\n\nMATCH ASSESSMENT: level={match.level} is_match={match.is_match} "
         f"rationale={match.rationale}"
+        + f"\n\nRISK: category={risk.category} level={risk.level} rationale={risk.rationale}"
+        + "\n\nNo comparable past case was found. Recommend REVIEW with a risk-justified confidence."
+    )
+    return system, user
+
+
+def final_disposition_prompt(parsed: ParsedCase, match: MatchQuality, risk,
+                             retrieved: list[RetrievedCase],
+                             judged: SimilarityJudgment) -> tuple[str, str]:
+    system = (
+        "You produce an ADVISORY disposition for a human compliance analyst. You are "
+        "GIVEN a risk classification (category + severity) — use it; do NOT re-derive "
+        "risk. Using the match assessment, the given risk, and the cited similar PAST "
+        "decisions, recommend one of FLAG, REVIEW, or CLEAR. Cite the past case_ids "
+        "you relied on, using ONLY ids from the provided list. If the evidence is weak "
+        "or conflicting, prefer REVIEW. Reason only from the provided facts, the given "
+        "risk, and the cited cases; never fabricate. Respond with ONLY a JSON object: "
+        '{"disposition": "FLAG"|"REVIEW"|"CLEAR", "confidence": 0.0-1.0, '
+        '"cited_case_ids": [ids], "rationale": "..."}.'
+    )
+    user = (
+        "CURRENT ALERT:\n" + _case_block(parsed)
+        + f"\n\nMATCH ASSESSMENT: level={match.level} is_match={match.is_match} "
+        f"rationale={match.rationale}"
+        + f"\n\nRISK (given): category={risk.category} level={risk.level} "
+        f"rationale={risk.rationale}"
         + f"\n\nSIMILARITY JUDGMENT: {judged.rationale}"
-        + f"\n\n{header}\n" + _retrieved_block(retrieved)
+        + "\n\nRETRIEVED PAST CASES (the similarity judge marked these case_ids as "
+        f"genuinely comparable: {', '.join(judged.similar_case_ids) or 'none'}):\n"
+        + _retrieved_block(retrieved)
     )
     return system, user

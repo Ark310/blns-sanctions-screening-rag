@@ -20,15 +20,12 @@ def test_match_quality_literal_and_defaults():
 
 
 def test_final_disposition_confidence_bounds():
-    fd = FinalDisposition(disposition="FLAG", confidence=0.9, risk_category="PEP",
-                          risk_level="High", rationale="r")
+    fd = FinalDisposition(disposition="FLAG", confidence=0.9, rationale="r")
     assert fd.cited_case_ids == []
     with pytest.raises(ValidationError):
-        FinalDisposition(disposition="FLAG", confidence=1.5, risk_category="PEP",
-                         risk_level="High", rationale="r")
+        FinalDisposition(disposition="FLAG", confidence=1.5, rationale="r")
     with pytest.raises(ValidationError):
-        FinalDisposition(disposition="MAYBE", confidence=0.5, risk_category="PEP",
-                         risk_level="High", rationale="r")
+        FinalDisposition(disposition="MAYBE", confidence=0.5, rationale="r")
 
 
 def test_adjudication_result_composes():
@@ -62,3 +59,38 @@ def test_final_disposition_coerces_integer_cited_ids():
          "risk_level": "High", "cited_case_ids": [5100101], "rationale": "r"}
     )
     assert fd.cited_case_ids == ["5100101"]
+
+
+def test_risk_classification_literal_category_and_rationale():
+    r = RiskClassification(category="Adverse Media", level="Medium", rationale="tax evasion news")
+    assert r.category == "Adverse Media"
+    with pytest.raises(ValidationError):
+        RiskClassification(category="Not A Category", level="High", rationale="x")
+
+
+def test_final_disposition_no_longer_has_risk_fields():
+    fd = FinalDisposition(disposition="FLAG", confidence=0.7,
+                          cited_case_ids=["1"], rationale="r")
+    assert not hasattr(fd, "risk_category")
+    assert fd.cited_case_ids == ["1"]
+
+
+def test_result_requires_risk_when_matched():
+    from models.adjudication import RiskClassification
+    mq_match = MatchQuality(level="High", is_match=True, rationale="same entity")
+    # is_match True but risk None -> must fail
+    with pytest.raises(ValidationError):
+        AdjudicationResult(disposition="REVIEW", confidence=0.5,
+                           match_quality=mq_match, risk=None, rationale="r", trace=[])
+    # is_match True with risk -> ok
+    ok = AdjudicationResult(disposition="REVIEW", confidence=0.5, match_quality=mq_match,
+                            risk=RiskClassification(category="PEP", level="Medium", rationale="r"),
+                            rationale="r", trace=[])
+    assert ok.risk.category == "PEP"
+
+
+def test_result_allows_null_risk_for_non_match():
+    mq_no = MatchQuality(level="Low", is_match=False, rationale="different entity")
+    res = AdjudicationResult(disposition="CLEAR", confidence=0.9, match_quality=mq_no,
+                             risk=None, rationale="not a match", trace=[])
+    assert res.risk is None

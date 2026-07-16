@@ -2,7 +2,9 @@ from models.adjudication import ParsedCase, MatchQuality, SimilarityJudgment
 from models.schemas import RetrievedCase
 from app.prompts import (
     match_quality_prompt, similarity_judge_prompt, final_disposition_prompt, MAX_NOTES,
+    risk_classification_prompt, disposition_no_precedent_prompt, RISK_CATEGORY_GUIDE,
 )
+from models.adjudication import RiskClassification
 
 
 def _parsed():
@@ -41,8 +43,9 @@ def test_similarity_prompt_lists_ids_and_forbids_invention():
 
 def test_final_disposition_prompt_includes_match_and_cases():
     mq = MatchQuality(level="High", is_match=True, rationale="aligned")
+    risk = RiskClassification(category="Adverse Media", level="Medium", rationale="news")
     sj = SimilarityJudgment(similar_case_ids=["11"], are_any_similar=True, rationale="same pattern")
-    system, user = final_disposition_prompt(_parsed(), mq, _retrieved(), sj)
+    system, user = final_disposition_prompt(_parsed(), mq, risk, _retrieved(), sj)
     assert "FLAG" in system and "REVIEW" in system and "CLEAR" in system
     assert "High" in user  # match level surfaced
     assert "11" in user
@@ -66,3 +69,30 @@ def test_notes_truncated():
     _, user = match_quality_prompt(parsed)
     # the long notes must not appear in full
     assert "x" * (MAX_NOTES + 500) not in user
+
+
+def test_risk_classification_prompt_lists_all_categories():
+    system, user = risk_classification_prompt(_parsed())
+    for cat in ["Sanctions/BIS/Terrorism", "PEP", "Unauthorized Bank",
+                "Regulatory/SOE/FATF", "Adverse Media", "Other"]:
+        assert cat in system  # taxonomy + definitions present in the guide
+    assert "JSON" in system
+    assert "tax evasion" in user.lower()  # grounded in the listing
+
+
+def test_no_precedent_prompt_forces_review_and_uses_risk():
+    mq = MatchQuality(level="High", is_match=True, rationale="same entity")
+    risk = RiskClassification(category="Sanctions/BIS/Terrorism", level="High", rationale="SDN hit")
+    system, user = disposition_no_precedent_prompt(_parsed(), mq, risk)
+    assert "REVIEW" in system
+    assert "not" in system.lower() and "flag" in system.lower()  # must not auto-FLAG
+    assert "Sanctions/BIS/Terrorism" in user and "High" in user  # risk surfaced
+
+
+def test_final_disposition_prompt_takes_and_shows_risk():
+    mq = MatchQuality(level="High", is_match=True, rationale="aligned")
+    risk = RiskClassification(category="PEP", level="Medium", rationale="official")
+    sj = SimilarityJudgment(similar_case_ids=["11"], are_any_similar=True, rationale="same pattern")
+    system, user = final_disposition_prompt(_parsed(), mq, risk, _retrieved(), sj)
+    assert "PEP" in user  # given risk surfaced (not re-derived)
+    assert "11" in user
