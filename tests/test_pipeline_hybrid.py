@@ -53,3 +53,33 @@ def test_hybrid_non_match_skips_risk():
     llm = FakeLLM([{"level": "Low", "is_match": False, "rationale": "diff entity"}])
     res = adjudicate_hybrid(_case(), PromptOverrides(), llm=llm, store=FakeStore([]), settings=_s())
     assert res.disposition == "CLEAR" and res.risk is None and llm.calls == 1
+
+
+def test_hybrid_low_match_forces_review_even_if_llm_says_flag():
+    # Safety cap: a weak (Low) genuine match must be REVIEW even if the disposition
+    # LLM returns FLAG — the code overrides it.
+    llm = FakeLLM([
+        {"level": "Low", "is_match": True, "rationale": "weak but same entity"},
+        _risk("Sanctions/BIS/Terrorism", "High"),
+        {"disposition": "FLAG", "confidence": 0.9, "cited_case_ids": [], "rationale": "model wanted FLAG"},
+    ])
+    res = adjudicate_hybrid(_case(), PromptOverrides(), llm=llm, store=FakeStore([]), settings=_s())
+    assert res.disposition == "REVIEW"          # forced, not fd.disposition
+    assert res.risk is not None
+    assert llm.calls == 3                        # match + risk + no-precedent disposition (no RAG)
+
+
+def test_hybrid_no_precedent_forces_review_even_if_llm_says_flag():
+    # Safety cap: genuine High match with no comparable precedent must be REVIEW
+    # even if the disposition LLM returns FLAG.
+    retrieved = [RetrievedCase(id="9", document="unrelated", distance=0.9, metadata={"verdict": "likely_not_match"})]
+    llm = FakeLLM([
+        {"level": "High", "is_match": True, "rationale": "aligned"},
+        _risk("Sanctions/BIS/Terrorism", "High"),
+        {"similar_case_ids": [], "are_any_similar": False, "rationale": "no precedent"},
+        {"disposition": "FLAG", "confidence": 0.95, "cited_case_ids": [], "rationale": "model wanted FLAG"},
+    ])
+    res = adjudicate_hybrid(_case(), PromptOverrides(), llm=llm, store=FakeStore(retrieved), settings=_s())
+    assert res.disposition == "REVIEW"          # forced, not fd.disposition
+    assert res.risk is not None and res.cited_case_ids == []
+    assert llm.calls == 4
