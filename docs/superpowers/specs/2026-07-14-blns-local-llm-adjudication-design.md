@@ -63,29 +63,67 @@ architecture enforces this by construction.
 
 ## 3. Adjudication Pipeline
 
+> **Amended 2026-07-15 (v0.3 design).** The original pipeline (kept in git history
+> and shipped as v0.2.0-adjudication) gated **risk classification** behind precedent
+> availability — it ran only on the "similar precedent found" branch. Live testing
+> proved the flaw: genuine matches with no precedent (Russian SDGT sanctions, UN
+> terrorism-financing, EU front-company) all returned an identical `REVIEW /
+> confidence 0.5 / risk: null` because no risk step ever ran. Risk is a property of
+> the *listing itself* and is independent of whether we've seen a similar case
+> before. The revised flow below decouples it.
+
 ```
 LexisNexis case ──► POST /adjudicate
   1. Data prep (code)   : repair encoding, parse fields, lay out
                           beneficiary vs matched-entity cleanly for the model
-  2. MATCH QUALITY (LLM): High / Medium / Low + which fields agree/differ + rationale
-       ├─ Low / not a match ───────────────► FINAL DISPOSITION = CLEAR  (short-circuit)
-       └─ genuine match ─► 3. RAG RETRIEVE (code): top-k similar past cases from Chroma
-                           4. SIMILARITY JUDGE (LLM): are any retrieved cases truly similar?
-                                ├─ none similar ──────────► FINAL DISPOSITION (no precedent → likely REVIEW)
-                                └─ similar found ─► 5. FINAL DISPOSITION (LLM):
-                                       recommendation + risk classification
-                                       + cited case IDs + confidence + rationale
+  2. MATCH QUALITY (LLM): High / Medium / Low + is_match + fields agree/differ + rationale
+       ├─ not a match (is_match=false) ─────► FINAL DISPOSITION = CLEAR  (short-circuit, no risk call)
+       └─ genuine match (is_match=true, ANY level) ─►
+             3. RISK CLASSIFICATION (LLM, UNCONDITIONAL): category + severity level
+                (runs for every genuine match — High, Medium AND weak Low — from the
+                 listing's own fields; does NOT depend on precedent)
+             ├─ weak match (level = Low)  ─────────────► FINAL DISPOSITION = REVIEW
+             │        (risk-informed; no RAG; no cited ids; confidence varies by severity)
+             └─ High / Medium ─► 4. RAG RETRIEVE (code): top-k similar past cases from Chroma
+                                 5. SIMILARITY JUDGE (LLM): are any retrieved cases truly similar?
+                                      ├─ none similar ──► FINAL DISPOSITION = REVIEW
+                                      │      (risk-informed; forced REVIEW cap; no cited ids;
+                                      │       high severity → HIGH-confidence REVIEW + escalate note)
+                                      └─ similar found ─► 6. FINAL DISPOSITION (LLM):
+                                             uses risk output + cited precedents; can reach
+                                             FLAG/REVIEW/CLEAR + confidence + rationale.
+                                             Precedent-consensus rule: if all/most cited
+                                             precedents are likely_not_match → lean CLEAR/REVIEW
+                                             over FLAG, UNLESS risk severity is High → REVIEW
+                                             (never auto-FLAG on cleared history alone).
 ```
 
-Mapping to the original workflow image: step 2 = *Match Quality*; step 5 folds in
-*Risk Classification* (Sanctions/BIS/Terrorism, PEP, Unauthorized Bank,
-Regulatory/SOE/FATF + level); steps 3–4 = *Historical Decisions*; the terminal =
-*Final Disposition* (FLAG / REVIEW / CLEAR).
+**Risk taxonomy (required output of step 3), each with severity High/Medium/Low:**
+`Sanctions/BIS/Terrorism`, `PEP`, `Unauthorized Bank`, `Regulatory/SOE/FATF`,
+**`Adverse Media`** (negative news: fraud, tax evasion, trafficking, etc. — a large
+share of the corpus that previously had no bucket and was mislabeled), `Other`.
+The prompt gives a one-line definition + example per category.
+
+Mapping to the original workflow image: step 2 = *Match Quality*; step 3 = *Risk
+Classification* (now its own stage, as the image always intended); steps 4–5 =
+*Historical Decisions*; the terminal = *Final Disposition* (FLAG / REVIEW / CLEAR).
 
 ### Decision authority
 Advisory. The system recommends; a human confirms. Confidence-driven abstention:
-weak evidence or low confidence → recommend **REVIEW** rather than a confident
-FLAG/CLEAR.
+weak evidence or no precedent → recommend **REVIEW** rather than a confident
+FLAG/CLEAR. A genuine match with no precedent is **never auto-FLAGged and never
+auto-CLEARed** — it is a risk-informed REVIEW (severity drives confidence and
+triage priority).
+
+### Invariants (schema-enforced)
+- `risk` (category + level) MUST be populated whenever `match_quality.is_match ==
+  true`, regardless of which downstream branch runs. Enforced by a pydantic
+  model-validator on the result + tests (a code invariant, not an LLM retry).
+- `confidence` is derived per-case from the risk + disposition reasoning — never a
+  hardcoded constant. Two different listings must not yield identical confidence by
+  construction.
+- Non-matches (`is_match == false`) carry `risk = null` (correctly — nothing to
+  score).
 
 ---
 
@@ -95,8 +133,11 @@ Since the LLM (not code) makes the match call, grounding is enforced around it:
 
 1. **Structured field presentation** — code cleans and lays out the actual field
    values so the model reasons over facts, not recollection.
-2. **Short-circuit gate** — clear non-matches return CLEAR without a
-   risk-reasoning LLM call (no surface to invent risk).
+2. **Short-circuit gate (non-matches only)** — a *non-match* (`is_match=false`)
+   returns CLEAR without a risk call (nothing to score). This does NOT extend to
+   genuine-but-precedent-less matches: any genuine match (`is_match=true`) always
+   runs risk classification (see §3). Risk is grounded in the listing's own fields,
+   so there is no hallucination surface — the earlier design wrongly skipped it.
 3. **RAG is grounding, not decoration** — the model sees *actual* retrieved
    `REMARKS` with their `ID`s and must **cite the case IDs** it relied on.
 4. **Similarity judge gate** — the LLM must confirm retrieved cases are genuinely
