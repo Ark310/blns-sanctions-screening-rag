@@ -48,3 +48,13 @@ def test_final_disposition_uses_given_risk():
     system, user = final_disposition_h(_parsed(), mq, risk, retrieved, sj, instruction=None)
     assert "Adverse Media" in user
     assert "11" in user
+
+
+def test_risk_override_still_contains_category_enum():
+    # Full request-control: even if the caller overrides the risk instruction and
+    # omits the categories, the code-locked contract must still list them so the
+    # model can't emit an off-taxonomy value that fails validation.
+    system, _ = risk_classification_h(_parsed(), _blocking(), instruction="Only output the scariest category.")
+    assert "Only output the scariest category." in system      # override applied
+    for cat in ["Sanctions/BIS/Terrorism", "PEP", "Adverse Media", "Other"]:
+        assert cat in system                                    # enum still present (locked)

@@ -13,7 +13,7 @@ DEFAULT_MATCH = (
 )
 DEFAULT_RISK = (
     "You classify the RISK of a watchlist LISTING, independent of match/precedent — "
-    "judge the listing on its own content. " + RISK_CATEGORY_GUIDE
+    "judge the listing on its own content."
 )
 DEFAULT_SIMILARITY = (
     "You compare a CURRENT alert against retrieved PAST adjudicated cases. Decide "
@@ -42,8 +42,11 @@ CONTRACT_MATCH = (
     '"rationale": "..."}.'
 )
 CONTRACT_RISK = (
-    ' Respond with ONLY a JSON object: {"category": one of the listed categories, '
-    '"level": "High"|"Medium"|"Low", "rationale": "..."}.'
+    # The valid category enum is code-locked (part of the schema contract), so a
+    # caller instruction override can never drop it and cause an off-taxonomy value.
+    " " + RISK_CATEGORY_GUIDE
+    + ' Respond with ONLY a JSON object: {"category": exactly one of the categories '
+    'listed above, "level": "High"|"Medium"|"Low", "rationale": "..."}.'
 )
 CONTRACT_SIMILARITY = (
     ' Respond with ONLY a JSON object: {"similar_case_ids": [ids from the list], '
