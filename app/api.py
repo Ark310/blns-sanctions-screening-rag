@@ -6,8 +6,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, UploadFile
 
 from app.deps import Deps, get_deps
 from app.pipeline import adjudicate
+from app.pipeline_hybrid import adjudicate_hybrid
 from ingest.ingest import load_rows, _parse_id
-from models.adjudication import AdjudicationResult, CaseInput, MatchQuality, PrecedentRef
+from models.adjudication import AdjudicationResult, CaseInput, MatchQuality, PrecedentRef, HybridAdjudicateRequest
 
 app = FastAPI(
     title="BLNS Alert Adjudication (advisory)",
@@ -54,6 +55,14 @@ def adjudicate_endpoint(case: CaseInput,
                         deps: Deps = Depends(get_deps)):
     _check_api_key(x_api_key, deps)
     return adjudicate(case, llm=deps.llm, store=deps.store, settings=deps.settings)
+
+
+@app.post("/adjudicate/hybrid", response_model=AdjudicationResult)
+def adjudicate_hybrid_endpoint(req: HybridAdjudicateRequest,
+                               x_api_key: str | None = Header(default=None),
+                               deps: Deps = Depends(get_deps)):
+    _check_api_key(x_api_key, deps)
+    return adjudicate_hybrid(req.case, req.prompts, llm=deps.llm, store=deps.store, settings=deps.settings)
 
 
 def _to_float(v):
