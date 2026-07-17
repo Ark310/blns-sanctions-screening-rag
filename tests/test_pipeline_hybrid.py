@@ -83,3 +83,37 @@ def test_hybrid_no_precedent_forces_review_even_if_llm_says_flag():
     assert res.disposition == "REVIEW"          # forced, not fd.disposition
     assert res.risk is not None and res.cited_case_ids == []
     assert llm.calls == 4
+
+
+import json as _json
+
+
+def _settings_with_config(tmp_path, cfg: dict):
+    p = tmp_path / "hp.json"
+    p.write_text(_json.dumps(cfg), encoding="utf-8")
+    return Settings(_env_file=None, hybrid_prompts_file=str(p))
+
+
+def test_config_file_default_used_when_no_override(tmp_path):
+    llm = FakeLLM([{"level": "Low", "is_match": False, "rationale": "no"}])
+    settings = _settings_with_config(tmp_path, {"match_quality": "CONFIG MATCH RULES ABC"})
+    adjudicate_hybrid(_case(), PromptOverrides(), llm=llm, store=FakeStore([]), settings=settings)
+    assert "CONFIG MATCH RULES ABC" in llm.systems[0]     # config-file instruction reached the LLM
+    assert '"is_match"' in llm.systems[0]                  # contract still appended
+
+
+def test_request_override_beats_config_file(tmp_path):
+    llm = FakeLLM([{"level": "Low", "is_match": False, "rationale": "no"}])
+    settings = _settings_with_config(tmp_path, {"match_quality": "CONFIG RULES"})
+    overrides = PromptOverrides(match_quality="REQUEST RULES WIN")
+    adjudicate_hybrid(_case(), overrides, llm=llm, store=FakeStore([]), settings=settings)
+    assert "REQUEST RULES WIN" in llm.systems[0]
+    assert "CONFIG RULES" not in llm.systems[0]
+
+
+def test_no_config_file_uses_code_default(tmp_path):
+    # points at a non-existent file -> {} -> code DEFAULT_MATCH is used
+    llm = FakeLLM([{"level": "Low", "is_match": False, "rationale": "no"}])
+    settings = Settings(_env_file=None, hybrid_prompts_file=str(tmp_path / "nope.json"))
+    adjudicate_hybrid(_case(), PromptOverrides(), llm=llm, store=FakeStore([]), settings=settings)
+    assert "same real-world entity" in llm.systems[0]      # phrase from DEFAULT_MATCH
