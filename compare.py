@@ -9,9 +9,15 @@ data — the app itself never logs). Code only is committed.
 import argparse
 import json
 
+from app.prompt_config import load_hybrid_prompt_config
 from evaluate import expected_disposition
 from ingest.verdict import extract_verdict
 from ingest.parse import normalize_text
+
+
+def load_prompts(path: str | None) -> dict:
+    """Load a hybrid prompt-override set for auto mode (validated, safe)."""
+    return load_hybrid_prompt_config(path) if path else {}
 
 
 def _risk_cat(resp: dict):
@@ -87,6 +93,7 @@ def main():
     parser.add_argument("--input", help="JSONL: {case, response_a, response_b, [expected]} per line (paste mode)")
     parser.add_argument("--cases", help="xlsx of cases to send to both endpoints (auto mode)")
     parser.add_argument("--url", default="http://127.0.0.1:8000", help="API base url (auto mode)")
+    parser.add_argument("--prompts", help="JSON prompt-override file to send to /adjudicate/hybrid (auto mode)")
     parser.add_argument("--report", default="compare_data/report.json", help="output report (gitignored)")
     args = parser.parse_args()
 
@@ -99,12 +106,14 @@ def main():
         import httpx
         from ingest.ingest import load_rows, _parse_id
         from app.api import row_to_caseinput
+        prompts = load_prompts(args.prompts)
         for r in load_rows(args.cases):
             if _parse_id(r.get("ID")) is None:
                 continue
             case = row_to_caseinput(r).model_dump()
             a = httpx.post(f"{args.url}/adjudicate", json=case, timeout=300).json()
-            b = httpx.post(f"{args.url}/adjudicate/hybrid", json={"case": case}, timeout=300).json()
+            b = httpx.post(f"{args.url}/adjudicate/hybrid",
+                           json={"case": case, "prompts": prompts}, timeout=300).json()
             expected = _expected_from_case({"REMARKS": r.get("REMARKS")})
             records.append(compare_pair(a, b, expected))
     else:

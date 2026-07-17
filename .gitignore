@@ -27,3 +27,6 @@ Thumbs.db
 # Comparison tool data (contains case content — local only)
 compare_data/
 *.compare.jsonl
+
+# Live hybrid prompt config (per-deployment tuning); .example is committed
+config/hybrid_prompts.json

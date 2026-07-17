@@ -46,3 +46,13 @@ def test_verdict_insufficient_when_no_expected():
     v = verdict(recs)
     assert v["winner"] == "insufficient"       # can't crown a winner with no reference
     assert v["needs_review"] == ["1"]
+
+
+def test_load_prompts_none_and_file(tmp_path):
+    from compare import load_prompts
+    assert load_prompts(None) == {}
+    import json
+    p = tmp_path / "pr.json"
+    p.write_text(json.dumps({"match_quality": "m", "bogus": "x"}), encoding="utf-8")
+    got = load_prompts(str(p))
+    assert got == {"match_quality": "m"}     # validated via prompt_config (bogus dropped)
