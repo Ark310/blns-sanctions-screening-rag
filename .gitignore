@@ -23,3 +23,7 @@ models/*.bin
 Thumbs.db
 .DS_Store
 .superpowers/
+
+# Comparison tool data (contains case content — local only)
+compare_data/
+*.compare.jsonl
