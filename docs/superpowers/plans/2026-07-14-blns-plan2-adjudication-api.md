@@ -1452,17 +1452,17 @@ Expected: `{"status":"ok","corpus_count":1271}` (or your corpus size). Confirm `
 
 - [ ] **Step 5: Adjudicate a real sample case end-to-end**
 
-Take one row from the source data (e.g. the film-school PEP case or a Transportes tax-evasion case) and POST it:
+Take an adverse-media-style case and POST it (use SYNTHETIC data in docs — never paste real client rows):
 ```bash
 curl -s -X POST http://127.0.0.1:8000/adjudicate -H "Content-Type: application/json" -d '{
   "id":"sample-1",
   "search_fields":"Beneficiary Name,Beneficiary Country,Beneficiary City",
-  "search_fields_value":"TRANSPORTES DEL SOL SOCIEDAD ANONIMA,COSTA RICA,SAN JOSE",
-  "xml_entity_name":"Transportes del Sol, S.A.",
-  "xml_best_name":"Transportes del Sol, S.A.",
-  "xml_full_name":"Transportes del Sol, S.A.",
+  "search_fields_value":"GLOBEX IMPORTS SOCIEDAD ANONIMA,COSTA RICA,SAN JOSE",
+  "xml_entity_name":"Globex Imports, S.A.",
+  "xml_best_name":"Globex Imports, S.A.",
+  "xml_full_name":"Globex Imports, S.A.",
   "xml_score":98,
-  "xml_listing":"Entity   Name: Transportes del Sol, S.A.   Reference No.:4200101   Notes:raided for alleged tax evasion.   Country: Costa Rica   Position: Under investigation for tax evasion.  "
+  "xml_listing":"Entity   Name: Globex Imports, S.A.   Reference No.:0000000   Notes:[FICTIONAL] alleged tax evasion.   Country: Costa Rica   Position: Under investigation for tax evasion.  "
 }'
 ```
 Expected: a JSON `AdjudicationResult` with a `disposition`, `confidence`, `match_quality`, `precedents` citing real corpus ids, `rationale`, and a `trace` showing the path taken. Eyeball that the reasoning is grounded and the cited ids are real. (Reasoning quality is qualitative here; the systematic measurement is Step 7.)
