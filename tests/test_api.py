@@ -172,3 +172,10 @@ def test_adjudicate_list_rejects_oversized_batch():
     r = client.post("/adjudicate", json=[{"id": str(i)} for i in range(MAX_BATCH + 1)])
     assert r.status_code == 413
     app.dependency_overrides.clear()
+
+
+def test_openapi_shows_single_and_batch_examples():
+    schema = app.openapi()
+    for path in ["/adjudicate", "/adjudicate/hybrid"]:
+        ex = schema["paths"][path]["post"]["requestBody"]["content"]["application/json"]["examples"]
+        assert set(ex.keys()) == {"single", "batch"}

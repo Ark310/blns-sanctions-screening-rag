@@ -2,7 +2,7 @@ import hmac
 import os
 import tempfile
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, UploadFile
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, UploadFile
 
 from app.deps import Deps, get_deps
 from app.pipeline import adjudicate
@@ -78,8 +78,39 @@ def search(q: str = Query(..., description="free-text query"),
     ]
 
 
+# --- Swagger request-body examples (docs only; both single and batch are accepted) ---
+_CASE_EX = {
+    "id": "case-1",
+    "search_fields": "Beneficiary Name, Country",
+    "search_fields_value": "Globex Imports SA | Costa Rica",
+    "xml_entity_name": "Globex Imports, S.A.",
+    "xml_best_name": "Globex Imports, S.A.",
+    "xml_full_name": "Globex Imports, S.A.",
+    "xml_score": 98,
+    "xml_listing": "Entity Type: Company. Reason: Adverse Media - alleged tax evasion. Country: Costa Rica.",
+}
+_CASE_EX_2 = {
+    "id": "case-2",
+    "search_fields": "Beneficiary Name",
+    "search_fields_value": "John Smith | US",
+    "xml_entity_name": "SMITH, JOHN",
+    "xml_score": 95,
+    "xml_listing": "Entity Type: Individual. Reason: Terrorism Financing.",
+}
+ADJUDICATE_EXAMPLES = {
+    "single": {"summary": "Single case (one object)", "value": _CASE_EX},
+    "batch": {"summary": "Batch (list of cases)", "value": [_CASE_EX, _CASE_EX_2]},
+}
+HYBRID_EXAMPLES = {
+    "single": {"summary": "Single case + prompts",
+               "value": {"case": _CASE_EX, "prompts": {}}},
+    "batch": {"summary": "Batch: one shared prompts + list of cases",
+              "value": {"prompts": {}, "cases": [_CASE_EX, _CASE_EX_2]}},
+}
+
+
 @app.post("/adjudicate")
-def adjudicate_endpoint(body: CaseInput | list[CaseInput],
+def adjudicate_endpoint(body: CaseInput | list[CaseInput] = Body(openapi_examples=ADJUDICATE_EXAMPLES),
                         x_api_key: str | None = Header(default=None),
                         deps: Deps = Depends(get_deps)):
     _check_api_key(x_api_key, deps)
@@ -93,7 +124,7 @@ def adjudicate_endpoint(body: CaseInput | list[CaseInput],
 
 
 @app.post("/adjudicate/hybrid")
-def adjudicate_hybrid_endpoint(body: HybridAdjudicateRequest | HybridBatchRequest,
+def adjudicate_hybrid_endpoint(body: HybridAdjudicateRequest | HybridBatchRequest = Body(openapi_examples=HYBRID_EXAMPLES),
                                x_api_key: str | None = Header(default=None),
                                deps: Deps = Depends(get_deps)):
     _check_api_key(x_api_key, deps)
