@@ -84,7 +84,11 @@ def adjudicate_endpoint(body: CaseInput | list[CaseInput],
                         deps: Deps = Depends(get_deps)):
     _check_api_key(x_api_key, deps)
     if isinstance(body, list):
-        return [_adjudicate_one(c, deps) for c in body[:MAX_BATCH]]
+        if len(body) > MAX_BATCH:
+            raise HTTPException(status_code=413,
+                                detail=f"batch too large: {len(body)} cases > MAX_BATCH ({MAX_BATCH}); "
+                                       "split into smaller requests")
+        return [_adjudicate_one(c, deps) for c in body]
     return adjudicate(body, llm=deps.llm, store=deps.store, settings=deps.settings)
 
 
@@ -94,7 +98,11 @@ def adjudicate_hybrid_endpoint(body: HybridAdjudicateRequest | HybridBatchReques
                                deps: Deps = Depends(get_deps)):
     _check_api_key(x_api_key, deps)
     if isinstance(body, HybridBatchRequest):
-        return [_adjudicate_hybrid_one(c, body.prompts, deps) for c in body.cases[:MAX_BATCH]]
+        if len(body.cases) > MAX_BATCH:
+            raise HTTPException(status_code=413,
+                                detail=f"batch too large: {len(body.cases)} cases > MAX_BATCH ({MAX_BATCH}); "
+                                       "split into smaller requests")
+        return [_adjudicate_hybrid_one(c, body.prompts, deps) for c in body.cases]
     return adjudicate_hybrid(body.case, body.prompts, llm=deps.llm, store=deps.store, settings=deps.settings)
 
 

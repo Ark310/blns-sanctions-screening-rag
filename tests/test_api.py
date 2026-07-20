@@ -162,3 +162,13 @@ def test_adjudicate_list_isolates_per_item_errors(monkeypatch):
     assert len(body) == 3
     bad = next(x for x in body if x["id"] == "bad")
     assert bad["disposition"] == "REVIEW" and bad["confidence"] == 0.0
+
+
+def test_adjudicate_list_rejects_oversized_batch():
+    from app.api import MAX_BATCH
+    deps = FakeDeps(settings=Settings(_env_file=None), llm=object(), store=object())
+    app.dependency_overrides[get_deps] = lambda: deps
+    client = TestClient(app)
+    r = client.post("/adjudicate", json=[{"id": str(i)} for i in range(MAX_BATCH + 1)])
+    assert r.status_code == 413
+    app.dependency_overrides.clear()

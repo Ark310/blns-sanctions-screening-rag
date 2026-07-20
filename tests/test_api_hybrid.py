@@ -128,3 +128,20 @@ def test_hybrid_batch_isolates_per_item_errors(monkeypatch):
     bad = next(x for x in body if x["id"] == "bad")
     assert bad["disposition"] == "REVIEW" and bad["confidence"] == 0.0
     app.dependency_overrides.clear()
+
+
+def test_hybrid_batch_rejects_oversized():
+    from dataclasses import dataclass
+    from app.api import MAX_BATCH
+    @dataclass
+    class FakeDeps4:
+        settings: object
+        llm: object
+        store: object
+    deps = FakeDeps4(settings=Settings(_env_file=None), llm=object(), store=object())
+    app.dependency_overrides[get_deps] = lambda: deps
+    client = TestClient(app)
+    r = client.post("/adjudicate/hybrid",
+                    json={"prompts": {}, "cases": [{"id": str(i)} for i in range(MAX_BATCH + 1)]})
+    assert r.status_code == 413
+    app.dependency_overrides.clear()
