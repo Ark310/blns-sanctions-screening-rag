@@ -50,3 +50,53 @@ def test_hybrid_endpoint_defaults_prompts(monkeypatch):
     r = client.post("/adjudicate/hybrid", json={"case": {"id": "H2"}})
     assert r.status_code == 200
     assert captured["ov"].match_quality is None       # defaults when omitted
+
+
+def test_hybrid_accepts_batch_with_shared_prompts(monkeypatch):
+    from dataclasses import dataclass
+    @dataclass
+    class FakeDeps2:
+        settings: object
+        llm: object
+        store: object
+    deps = FakeDeps2(settings=Settings(_env_file=None), llm=object(), store=object())
+    app.dependency_overrides[get_deps] = lambda: deps
+    mq = MatchQuality(level="Low", is_match=False, rationale="x")
+    seen = []
+    import app.api as api_mod
+    def fake(case, prompts, *, llm, store, settings):
+        seen.append((case.id, prompts.match_quality))
+        return AdjudicationResult(id=case.id, disposition="CLEAR", confidence=0.9,
+                                  match_quality=mq, rationale="c", trace=[])
+    monkeypatch.setattr(api_mod, "adjudicate_hybrid", fake)
+    client = TestClient(app)
+    r = client.post("/adjudicate/hybrid",
+                    json={"prompts": {"match_quality": "SHARED RULE"},
+                          "cases": [{"id": "h1"}, {"id": "h2"}]})
+    assert r.status_code == 200
+    body = r.json()
+    assert isinstance(body, list) and [x["id"] for x in body] == ["h1", "h2"]
+    assert seen == [("h1", "SHARED RULE"), ("h2", "SHARED RULE")]   # shared prompts applied to each
+    app.dependency_overrides.clear()
+
+
+def test_hybrid_single_still_works(monkeypatch):
+    from dataclasses import dataclass
+    @dataclass
+    class FakeDeps2:
+        settings: object
+        llm: object
+        store: object
+    deps = FakeDeps2(settings=Settings(_env_file=None), llm=object(), store=object())
+    app.dependency_overrides[get_deps] = lambda: deps
+    mq = MatchQuality(level="Low", is_match=False, rationale="x")
+    import app.api as api_mod
+    monkeypatch.setattr(api_mod, "adjudicate_hybrid",
+                        lambda case, prompts, *, llm, store, settings:
+                        AdjudicationResult(id=case.id, disposition="CLEAR", confidence=0.9,
+                                           match_quality=mq, rationale="c", trace=[]))
+    client = TestClient(app)
+    r = client.post("/adjudicate/hybrid", json={"case": {"id": "solo"}, "prompts": {}})
+    assert r.status_code == 200
+    assert isinstance(r.json(), dict) and r.json()["id"] == "solo"
+    app.dependency_overrides.clear()

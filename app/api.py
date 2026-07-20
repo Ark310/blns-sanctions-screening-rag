@@ -8,7 +8,10 @@ from app.deps import Deps, get_deps
 from app.pipeline import adjudicate
 from app.pipeline_hybrid import adjudicate_hybrid
 from ingest.ingest import load_rows, _parse_id
-from models.adjudication import AdjudicationResult, CaseInput, MatchQuality, PrecedentRef, HybridAdjudicateRequest
+from models.adjudication import (
+    AdjudicationResult, CaseInput, MatchQuality, PrecedentRef,
+    HybridAdjudicateRequest, HybridBatchRequest,
+)
 
 app = FastAPI(
     title="BLNS Alert Adjudication (advisory)",
@@ -16,6 +19,32 @@ app = FastAPI(
     description="Local, offline advisory adjudication of LexisNexis watchlist alerts. "
                 "LAN-only. Recommendations are advisory; a human makes the final call.",
 )
+
+MAX_BATCH = 500
+
+
+def _adjudicate_one(case, deps):
+    try:
+        return adjudicate(case, llm=deps.llm, store=deps.store, settings=deps.settings)
+    except Exception as e:
+        return AdjudicationResult(
+            id=case.id, disposition="REVIEW", confidence=0.0,
+            match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
+            rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
+            trace=["error: adjudication raised"],
+        )
+
+
+def _adjudicate_hybrid_one(case, prompts, deps):
+    try:
+        return adjudicate_hybrid(case, prompts, llm=deps.llm, store=deps.store, settings=deps.settings)
+    except Exception as e:
+        return AdjudicationResult(
+            id=case.id, disposition="REVIEW", confidence=0.0,
+            match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
+            rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
+            trace=["error: adjudication raised"],
+        )
 
 
 def _check_api_key(x_api_key: str | None, deps: Deps) -> None:
@@ -49,20 +78,24 @@ def search(q: str = Query(..., description="free-text query"),
     ]
 
 
-@app.post("/adjudicate", response_model=AdjudicationResult)
-def adjudicate_endpoint(case: CaseInput,
+@app.post("/adjudicate")
+def adjudicate_endpoint(body: CaseInput | list[CaseInput],
                         x_api_key: str | None = Header(default=None),
                         deps: Deps = Depends(get_deps)):
     _check_api_key(x_api_key, deps)
-    return adjudicate(case, llm=deps.llm, store=deps.store, settings=deps.settings)
+    if isinstance(body, list):
+        return [_adjudicate_one(c, deps) for c in body[:MAX_BATCH]]
+    return adjudicate(body, llm=deps.llm, store=deps.store, settings=deps.settings)
 
 
-@app.post("/adjudicate/hybrid", response_model=AdjudicationResult)
-def adjudicate_hybrid_endpoint(req: HybridAdjudicateRequest,
+@app.post("/adjudicate/hybrid")
+def adjudicate_hybrid_endpoint(body: HybridAdjudicateRequest | HybridBatchRequest,
                                x_api_key: str | None = Header(default=None),
                                deps: Deps = Depends(get_deps)):
     _check_api_key(x_api_key, deps)
-    return adjudicate_hybrid(req.case, req.prompts, llm=deps.llm, store=deps.store, settings=deps.settings)
+    if isinstance(body, HybridBatchRequest):
+        return [_adjudicate_hybrid_one(c, body.prompts, deps) for c in body.cases[:MAX_BATCH]]
+    return adjudicate_hybrid(body.case, body.prompts, llm=deps.llm, store=deps.store, settings=deps.settings)
 
 
 def _to_float(v):

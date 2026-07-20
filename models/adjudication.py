@@ -39,6 +39,11 @@ class HybridAdjudicateRequest(BaseModel):
     prompts: PromptOverrides = Field(default_factory=PromptOverrides)
 
 
+class HybridBatchRequest(BaseModel):
+    prompts: PromptOverrides = Field(default_factory=PromptOverrides)
+    cases: list[CaseInput]
+
+
 class ParsedCase(BaseModel):
     search: dict
     matched_names: list[str]

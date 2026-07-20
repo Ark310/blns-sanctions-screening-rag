@@ -113,3 +113,52 @@ def test_api_key_correct_allows_adjudicate(monkeypatch):
                     headers={"X-API-Key": "test-key"})
     assert r.status_code == 200
     assert r.json()["disposition"] == "CLEAR"
+
+
+def test_adjudicate_accepts_list(monkeypatch):
+    deps = FakeDeps(settings=Settings(_env_file=None), llm=object(), store=object())
+    app.dependency_overrides[get_deps] = lambda: deps
+    mq = MatchQuality(level="Low", is_match=False, rationale="x")
+    import app.api as api_mod
+    monkeypatch.setattr(api_mod, "adjudicate", lambda case, *, llm, store, settings:
+                        AdjudicationResult(id=case.id, disposition="CLEAR", confidence=0.9,
+                                           match_quality=mq, rationale="c", trace=[]))
+    client = TestClient(app)
+    r = client.post("/adjudicate", json=[{"id": "a"}, {"id": "b"}])
+    assert r.status_code == 200
+    body = r.json()
+    assert isinstance(body, list) and [x["id"] for x in body] == ["a", "b"]
+
+
+def test_adjudicate_single_still_returns_single(monkeypatch):
+    deps = FakeDeps(settings=Settings(_env_file=None), llm=object(), store=object())
+    app.dependency_overrides[get_deps] = lambda: deps
+    mq = MatchQuality(level="Low", is_match=False, rationale="x")
+    import app.api as api_mod
+    monkeypatch.setattr(api_mod, "adjudicate", lambda case, *, llm, store, settings:
+                        AdjudicationResult(id=case.id, disposition="CLEAR", confidence=0.9,
+                                           match_quality=mq, rationale="c", trace=[]))
+    client = TestClient(app)
+    r = client.post("/adjudicate", json={"id": "solo"})
+    assert r.status_code == 200
+    assert isinstance(r.json(), dict) and r.json()["id"] == "solo"
+
+
+def test_adjudicate_list_isolates_per_item_errors(monkeypatch):
+    deps = FakeDeps(settings=Settings(_env_file=None), llm=object(), store=object())
+    app.dependency_overrides[get_deps] = lambda: deps
+    mq = MatchQuality(level="Low", is_match=False, rationale="x")
+    import app.api as api_mod
+    def flaky(case, *, llm, store, settings):
+        if case.id == "bad":
+            raise RuntimeError("boom")
+        return AdjudicationResult(id=case.id, disposition="CLEAR", confidence=0.9,
+                                  match_quality=mq, rationale="ok", trace=[])
+    monkeypatch.setattr(api_mod, "adjudicate", flaky)
+    client = TestClient(app)
+    r = client.post("/adjudicate", json=[{"id": "ok1"}, {"id": "bad"}, {"id": "ok2"}])
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body) == 3
+    bad = next(x for x in body if x["id"] == "bad")
+    assert bad["disposition"] == "REVIEW" and bad["confidence"] == 0.0
