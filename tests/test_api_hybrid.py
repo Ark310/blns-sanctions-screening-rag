@@ -100,3 +100,31 @@ def test_hybrid_single_still_works(monkeypatch):
     assert r.status_code == 200
     assert isinstance(r.json(), dict) and r.json()["id"] == "solo"
     app.dependency_overrides.clear()
+
+
+def test_hybrid_batch_isolates_per_item_errors(monkeypatch):
+    from dataclasses import dataclass
+    @dataclass
+    class FakeDeps3:
+        settings: object
+        llm: object
+        store: object
+    deps = FakeDeps3(settings=Settings(_env_file=None), llm=object(), store=object())
+    app.dependency_overrides[get_deps] = lambda: deps
+    mq = MatchQuality(level="Low", is_match=False, rationale="x")
+    import app.api as api_mod
+    def flaky(case, prompts, *, llm, store, settings):
+        if case.id == "bad":
+            raise RuntimeError("boom")
+        return AdjudicationResult(id=case.id, disposition="CLEAR", confidence=0.9,
+                                  match_quality=mq, rationale="ok", trace=[])
+    monkeypatch.setattr(api_mod, "adjudicate_hybrid", flaky)
+    client = TestClient(app)
+    r = client.post("/adjudicate/hybrid",
+                    json={"prompts": {}, "cases": [{"id": "ok1"}, {"id": "bad"}, {"id": "ok2"}]})
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body) == 3
+    bad = next(x for x in body if x["id"] == "bad")
+    assert bad["disposition"] == "REVIEW" and bad["confidence"] == 0.0
+    app.dependency_overrides.clear()
