@@ -6,11 +6,10 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Upload
 
 from app.deps import Deps, get_deps
 from app.pipeline import adjudicate
-from app.pipeline_hybrid import adjudicate_hybrid
+from app.pipeline_merged import adjudicate_merged
 from ingest.ingest import load_rows, _parse_id
 from models.adjudication import (
-    AdjudicationResult, CaseInput, MatchQuality, PrecedentRef,
-    HybridAdjudicateRequest, HybridBatchRequest,
+    AdjudicationResult, CaseInput, FastAdjudicationResult, MatchQuality, PrecedentRef,
 )
 
 app = FastAPI(
@@ -35,11 +34,13 @@ def _adjudicate_one(case, deps):
         )
 
 
-def _adjudicate_hybrid_one(case, prompts, deps):
+def _adjudicate_fast_one(case, deps):
     try:
-        return adjudicate_hybrid(case, prompts, llm=deps.llm, store=deps.store, settings=deps.settings)
+        return adjudicate_merged(case, llm=deps.llm, store=deps.store, settings=deps.settings)
     except Exception as e:
-        return AdjudicationResult(
+        # FastAdjudicationResult (not AdjudicationResult) so every /adjudicate/fast
+        # item carries a comparison_trace key, error stubs included.
+        return FastAdjudicationResult(
             id=case.id, disposition="REVIEW", confidence=0.0,
             match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
             rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
@@ -101,14 +102,6 @@ ADJUDICATE_EXAMPLES = {
     "single": {"summary": "Single case (one object)", "value": _CASE_EX},
     "batch": {"summary": "Batch (list of cases)", "value": [_CASE_EX, _CASE_EX_2]},
 }
-HYBRID_EXAMPLES = {
-    "single": {"summary": "Single case + prompts",
-               "value": {"case": _CASE_EX, "prompts": {}}},
-    "batch": {"summary": "Batch: one shared prompts + list of cases",
-              "value": {"prompts": {}, "cases": [_CASE_EX, _CASE_EX_2]}},
-}
-
-
 @app.post("/adjudicate")
 def adjudicate_endpoint(body: CaseInput | list[CaseInput] = Body(openapi_examples=ADJUDICATE_EXAMPLES),
                         x_api_key: str | None = Header(default=None),
@@ -123,18 +116,20 @@ def adjudicate_endpoint(body: CaseInput | list[CaseInput] = Body(openapi_example
     return adjudicate(body, llm=deps.llm, store=deps.store, settings=deps.settings)
 
 
-@app.post("/adjudicate/hybrid")
-def adjudicate_hybrid_endpoint(body: HybridAdjudicateRequest | HybridBatchRequest = Body(openapi_examples=HYBRID_EXAMPLES),
-                               x_api_key: str | None = Header(default=None),
-                               deps: Deps = Depends(get_deps)):
+@app.post("/adjudicate/fast")
+def adjudicate_fast_endpoint(body: CaseInput | list[CaseInput] = Body(openapi_examples=ADJUDICATE_EXAMPLES),
+                            x_api_key: str | None = Header(default=None),
+                            deps: Deps = Depends(get_deps)):
+    """Faster 2-call variant of /adjudicate (merged reasoning passes). Same request/
+    response shape as /adjudicate; accepts a single case or a list (batch)."""
     _check_api_key(x_api_key, deps)
-    if isinstance(body, HybridBatchRequest):
-        if len(body.cases) > MAX_BATCH:
+    if isinstance(body, list):
+        if len(body) > MAX_BATCH:
             raise HTTPException(status_code=413,
-                                detail=f"batch too large: {len(body.cases)} cases > MAX_BATCH ({MAX_BATCH}); "
+                                detail=f"batch too large: {len(body)} cases > MAX_BATCH ({MAX_BATCH}); "
                                        "split into smaller requests")
-        return [_adjudicate_hybrid_one(c, body.prompts, deps) for c in body.cases]
-    return adjudicate_hybrid(body.case, body.prompts, llm=deps.llm, store=deps.store, settings=deps.settings)
+        return [_adjudicate_fast_one(c, deps) for c in body]
+    return adjudicate_merged(body, llm=deps.llm, store=deps.store, settings=deps.settings)
 
 
 def _to_float(v):

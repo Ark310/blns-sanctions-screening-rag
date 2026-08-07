@@ -64,14 +64,48 @@ def _risk(cat="Adverse Media", level="Medium"):
     return {"category": cat, "level": level, "rationale": "risk reason"}
 
 
+_NON_MATCH = {"level": "Low", "is_match": False, "rationale": "company vs individual"}
+
+
 def test_short_circuit_clear_when_not_a_match():
-    llm = FakeLLM([{"level": "Low", "is_match": False, "rationale": "company vs individual"}])
+    llm = FakeLLM([_NON_MATCH,
+                   {"confidence": 0.72, "rationale": "clearly different entities"}])
     store = FakeStore([])
     res = adjudicate(_case(), llm=llm, store=store, settings=_settings())
     assert res.disposition == "CLEAR"
     assert res.risk is None
     assert store.query_calls == 0
-    assert llm.calls == 1          # only match-quality; no risk call for a non-match
+    assert llm.calls == 2          # match-quality, then a non-match confidence call
+
+
+def test_clear_confidence_comes_from_the_model_not_a_constant():
+    """The 0.9 constant reported the same number for a well-evidenced clear and a
+    guess. The model now states how sure it is that this is NOT the same entity."""
+    llm = FakeLLM([_NON_MATCH,
+                   {"confidence": 0.55, "rationale": "only the name was comparable"}])
+    res = adjudicate(_case(), llm=llm, store=FakeStore([]), settings=_settings())
+    assert res.confidence == 0.55
+
+
+def test_clear_confidence_varies_with_the_evidence():
+    strong = FakeLLM([_NON_MATCH, {"confidence": 0.95, "rationale": "city and DOB both differ"}])
+    weak = FakeLLM([_NON_MATCH, {"confidence": 0.40, "rationale": "almost nothing comparable"}])
+    a = adjudicate(_case(), llm=strong, store=FakeStore([]), settings=_settings())
+    b = adjudicate(_case(), llm=weak, store=FakeStore([]), settings=_settings())
+    assert a.confidence > b.confidence
+
+
+def test_clear_rationale_includes_the_models_reasoning():
+    llm = FakeLLM([_NON_MATCH,
+                   {"confidence": 0.8, "rationale": "different country and entity type"}])
+    res = adjudicate(_case(), llm=llm, store=FakeStore([]), settings=_settings())
+    assert "different country and entity type" in res.rationale
+
+
+def test_clear_confidence_recorded_in_the_trace():
+    llm = FakeLLM([_NON_MATCH, {"confidence": 0.66, "rationale": "r"}])
+    res = adjudicate(_case(), llm=llm, store=FakeStore([]), settings=_settings())
+    assert any("0.66" in t for t in res.trace)
 
 
 def test_weak_low_match_runs_risk_and_reviews_without_rag():

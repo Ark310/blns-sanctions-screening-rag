@@ -164,6 +164,23 @@ def test_adjudicate_list_isolates_per_item_errors(monkeypatch):
     assert bad["disposition"] == "REVIEW" and bad["confidence"] == 0.0
 
 
+def test_adjudicate_fast_single_and_list(monkeypatch):
+    deps = FakeDeps(settings=Settings(_env_file=None), llm=object(), store=object())
+    app.dependency_overrides[get_deps] = lambda: deps
+    mq = MatchQuality(level="Low", is_match=False, rationale="x")
+    import app.api as api_mod
+    monkeypatch.setattr(api_mod, "adjudicate_merged", lambda case, *, llm, store, settings:
+                        AdjudicationResult(id=case.id, disposition="CLEAR", confidence=0.9,
+                                           match_quality=mq, rationale="c", trace=[]))
+    client = TestClient(app)
+    # single
+    r = client.post("/adjudicate/fast", json={"id": "solo"})
+    assert r.status_code == 200 and isinstance(r.json(), dict) and r.json()["id"] == "solo"
+    # list
+    r = client.post("/adjudicate/fast", json=[{"id": "a"}, {"id": "b"}])
+    assert r.status_code == 200 and [x["id"] for x in r.json()] == ["a", "b"]
+
+
 def test_adjudicate_list_rejects_oversized_batch():
     from app.api import MAX_BATCH
     deps = FakeDeps(settings=Settings(_env_file=None), llm=object(), store=object())
@@ -176,6 +193,10 @@ def test_adjudicate_list_rejects_oversized_batch():
 
 def test_openapi_shows_single_and_batch_examples():
     schema = app.openapi()
-    for path in ["/adjudicate", "/adjudicate/hybrid"]:
+    for path in ["/adjudicate", "/adjudicate/fast"]:
         ex = schema["paths"][path]["post"]["requestBody"]["content"]["application/json"]["examples"]
         assert set(ex.keys()) == {"single", "batch"}
+
+
+def test_hybrid_endpoint_is_gone():
+    assert "/adjudicate/hybrid" not in app.openapi()["paths"]

@@ -59,6 +59,47 @@ def match_quality_prompt(parsed: ParsedCase) -> tuple[str, str]:
     return system, user
 
 
+def non_match_confidence_prompt(parsed: ParsedCase, match: MatchQuality,
+                                trace_block: str = "") -> tuple[str, str]:
+    """Ask how sure the model is that this is NOT the same entity.
+
+    Note the meaning of `confidence` here is deliberately narrow and stated
+    explicitly: certainty in the non-match finding. On the REVIEW paths the same
+    field carries an urgency reading, which is a long-standing inconsistency;
+    this path at least defines its own term.
+    """
+    system = (
+        "You have already determined that the SCREENED PARTY and the MATCHED LISTED "
+        "ENTITY are NOT the same real-world entity, so this alert will be cleared. "
+        "State how confident you are in that NON-MATCH finding.\n\n"
+        "confidence 1.0 = certain they are different entities (e.g. a decisive "
+        "conflict such as a different city, country or date of birth).\n"
+        "confidence 0.5 = the evidence is thin — the names simply differ somewhat and "
+        "little else could be compared.\n"
+        "Be honest when the determination rests on very little: a clear based only on "
+        "a partial name difference, with no address, DOB or identifier available to "
+        "check, deserves a LOW confidence. Do not inflate it.\n\n"
+        "Reason ONLY from the fields provided. Respond with ONLY a JSON object: "
+        '{"confidence": 0.0-1.0, "rationale": "..."}.'
+    )
+    user = (
+        "CLEARED ALERT:\n" + _case_block(parsed)
+        + f"\n\nNON-MATCH FINDING: level={match.level} "
+        f"agreeing_fields={match.agreeing_fields} differing_fields={match.differing_fields}\n"
+        f"rationale={match.rationale}"
+    )
+    # /adjudicate/fast supplies the computed trace so the judgement rests on which
+    # fields actually conflicted and how much was checkable, rather than on the
+    # model re-reading its own rationale string.
+    if trace_block:
+        user += ("\n\n" + trace_block
+                 + "\n\nA MISMATCH row is positive proof of a different entity and "
+                   "supports HIGH confidence. Low evidence_coverage means little could "
+                   "be checked and supports LOW confidence.")
+    user += "\n\nHow confident are you that these are genuinely different entities?"
+    return system, user
+
+
 def _retrieved_block(retrieved: list[RetrievedCase]) -> str:
     blocks = []
     for r in retrieved:

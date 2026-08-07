@@ -26,24 +26,6 @@ class CaseInput(BaseModel):
     xml_listing: str | None = None
 
 
-class PromptOverrides(BaseModel):
-    match_quality: str | None = None
-    risk_classification: str | None = None
-    similarity_judge: str | None = None
-    no_precedent_disposition: str | None = None
-    final_disposition: str | None = None
-
-
-class HybridAdjudicateRequest(BaseModel):
-    case: CaseInput
-    prompts: PromptOverrides = Field(default_factory=PromptOverrides)
-
-
-class HybridBatchRequest(BaseModel):
-    prompts: PromptOverrides = Field(default_factory=PromptOverrides)
-    cases: list[CaseInput]
-
-
 class ParsedCase(BaseModel):
     search: dict
     matched_names: list[str]
@@ -84,6 +66,33 @@ class FinalDisposition(BaseModel):
     rationale: str
 
 
+class NonMatchConfidence(BaseModel):
+    """How sure the model is that the screened party is NOT the listed entity.
+
+    The non-match path returns before any disposition call, so it previously had
+    no model output to report and used a hardcoded constant. This tiny schema
+    gives that path a real, case-specific number without pulling in the unused
+    disposition/cited_case_ids fields of FinalDisposition.
+    """
+    confidence: float = Field(ge=0.0, le=1.0)
+    rationale: str
+
+
+class MatchAndRisk(BaseModel):
+    """Combined output of the merged (2-call) pipeline's first call: match_quality
+    and risk_classification produced in a single reasoning pass. Reuses the exact
+    sub-schemas so validation/coercion is identical to the 4-call pipeline."""
+    match: MatchQuality
+    risk: RiskClassification
+
+
+class SimilarityAndDisposition(BaseModel):
+    """Combined output of the merged pipeline's second call: similarity judgment and
+    the final disposition produced in a single reasoning pass."""
+    similarity: SimilarityJudgment
+    disposition: FinalDisposition
+
+
 class PrecedentRef(BaseModel):
     id: str
     verdict: str
@@ -110,12 +119,69 @@ class AdjudicationResult(BaseModel):
         return self
 
 
-class BlockingCheck(BaseModel):
-    name: str
-    result: Literal["pass", "fail", "unknown"]
-    detail: str
+CheckResult = Literal["pass", "fail", "unknown"]
+CompareResult = Literal["exact", "partial", "mismatch", "unknown"]
+
+# Fixed row order for ComparisonTrace.comparisons. Emitted in full on every
+# response (missing data -> result="unknown") so downstream consumers can render
+# a stable table instead of a variable-length list.
+COMPARISON_FIELDS = (
+    "name", "dob", "address", "address.city", "address.state",
+    "address.country", "id", "alias", "other",
+)
 
 
-class BlockingResult(BaseModel):
-    checks: list["BlockingCheck"] = Field(default_factory=list)
-    summary: str = ""
+class BlockingCheckRow(BaseModel):
+    """One deterministic hard-fact check, as surfaced in the API response.
+
+    Tri-state on purpose: "unknown" means the check could not run (data absent
+    on one side), which is materially different from "pass" (checked, no
+    conflict). A boolean would collapse those two into a false assurance.
+    """
+    check: str
+    display_name: str
+    result: CheckResult
+    notes: str
+
+
+class ComparisonRow(BaseModel):
+    """Field-level comparison between the screened party and the listed entity.
+
+    Every value here is computed in Python from ParsedCase -- never authored by
+    the LLM -- so the row is reproducible and auditable.
+    """
+    field: str
+    input_value: str
+    candidate_value: str
+    normalized_input: str
+    normalized_candidate: str
+    rule_applied: str
+    method: str
+    result: CompareResult
+    score_contribution: float
+    notes: str
+
+
+class ComparisonTrace(BaseModel):
+    blocking_checks: list[BlockingCheckRow] = Field(default_factory=list)
+    comparisons: list[ComparisonRow] = Field(default_factory=list)
+
+    # How well the COMPARABLE fields agreed, 0..1. Normalised by the weight that
+    # was actually achievable, so an exact match on the only available field
+    # scores 1.0 rather than being penalised for fields the listing never had.
+    deterministic_score: float = 0.0
+
+    # How much of the weighted field set could be compared at all, 0..1. Read it
+    # alongside the score: 1.0 score with 0.45 coverage means "everything we could
+    # check matched, but we could only check 45% of the evidence base".
+    evidence_coverage: float = 0.0
+
+
+class FastAdjudicationResult(AdjudicationResult):
+    """Response type for /adjudicate/fast only.
+
+    Subclassed rather than adding comparison_trace to AdjudicationResult so that
+    /adjudicate and /adjudicate/batch responses stay byte-for-byte unchanged
+    (they would otherwise gain a "comparison_trace": null key).
+    """
+    comparison_trace: ComparisonTrace = Field(default_factory=ComparisonTrace)

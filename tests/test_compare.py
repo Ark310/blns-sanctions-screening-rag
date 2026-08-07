@@ -48,11 +48,9 @@ def test_verdict_insufficient_when_no_expected():
     assert v["needs_review"] == ["1"]
 
 
-def test_load_prompts_none_and_file(tmp_path):
-    from compare import load_prompts
-    assert load_prompts(None) == {}
-    import json
-    p = tmp_path / "pr.json"
-    p.write_text(json.dumps({"match_quality": "m", "bogus": "x"}), encoding="utf-8")
-    got = load_prompts(str(p))
-    assert got == {"match_quality": "m"}     # validated via prompt_config (bogus dropped)
+def test_compare_targets_the_two_surviving_endpoints():
+    """Hybrid is gone; compare.py now A/Bs the 4-call vs the 2-call pipeline."""
+    import inspect, compare
+    source = inspect.getsource(compare)
+    assert "/adjudicate/fast" in source
+    assert "hybrid" not in source.lower()

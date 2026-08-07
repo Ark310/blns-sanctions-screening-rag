@@ -21,7 +21,6 @@ class Settings(BaseSettings):
     top_k: int = 5
     llm_temperature: float = 0.0
     llm_max_retries: int = 2
-    hybrid_prompts_file: str = "config/hybrid_prompts.json"
     api_key: str | None = None
 
 

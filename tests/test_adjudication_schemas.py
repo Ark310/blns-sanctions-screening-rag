@@ -95,19 +95,9 @@ def test_result_allows_null_risk_for_non_match():
     assert res.risk is None
 
 
-def test_prompt_overrides_all_optional():
-    from models.adjudication import PromptOverrides, HybridAdjudicateRequest, CaseInput
-    o = PromptOverrides()
-    assert o.match_quality is None and o.final_disposition is None
-    req = HybridAdjudicateRequest(case=CaseInput(id="x"))
-    assert req.case.id == "x"
-    assert req.prompts.risk_classification is None
-
-
-def test_hybrid_request_accepts_overrides():
-    from models.adjudication import PromptOverrides, HybridAdjudicateRequest, CaseInput
-    req = HybridAdjudicateRequest(
-        case=CaseInput(id="x"),
-        prompts=PromptOverrides(match_quality="Custom match instruction"),
-    )
-    assert req.prompts.match_quality == "Custom match instruction"
+def test_hybrid_models_are_gone():
+    """The hybrid endpoint was removed; its request models must not linger."""
+    import models.adjudication as m
+    for name in ("PromptOverrides", "HybridAdjudicateRequest", "HybridBatchRequest",
+                 "BlockingCheck", "BlockingResult"):
+        assert not hasattr(m, name), f"{name} survived the hybrid removal"

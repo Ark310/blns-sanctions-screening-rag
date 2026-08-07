@@ -1,7 +1,7 @@
 # BLNS Local LLM Alert Adjudication — Design Spec
 
 - **Date:** 2026-07-14
-- **Version:** 0.1 (design)
+- **Version:** 0.2 (design)
 - **Author:** Abdul Khatri
 - **Status:** Approved for planning
 

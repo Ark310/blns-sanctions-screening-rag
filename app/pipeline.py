@@ -2,15 +2,13 @@ from ingest.parse import (
     normalize_text, parse_search_fields, parse_listing, build_case_text,
 )
 from models.adjudication import (
-    AdjudicationResult, CaseInput, FinalDisposition, MatchQuality, ParsedCase,
-    PrecedentRef, RiskClassification, SimilarityJudgment,
+    AdjudicationResult, CaseInput, FinalDisposition, MatchQuality, NonMatchConfidence,
+    ParsedCase, PrecedentRef, RiskClassification, SimilarityJudgment,
 )
 from app.prompts import (
-    match_quality_prompt, risk_classification_prompt,
+    match_quality_prompt, risk_classification_prompt, non_match_confidence_prompt,
     similarity_judge_prompt, disposition_no_precedent_prompt, final_disposition_prompt,
 )
-
-CLEAR_CONFIDENCE = 0.9  # deterministic non-match clear (is_match == false)
 
 
 def parse_case(case: CaseInput) -> ParsedCase:
@@ -53,11 +51,19 @@ def adjudicate(case, *, llm, store, settings) -> AdjudicationResult:
     trace.append(f"match_quality: level={mq.level} is_match={mq.is_match}")
 
     if not mq.is_match:
-        trace.append("gate: not a genuine match -> CLEAR (no risk call)")
+        # One extra call, deliberately. This path used to report a hardcoded 0.9 for
+        # every non-match, so a clear resting on a decisive city conflict and a clear
+        # resting on nothing but a partial name were indistinguishable. The model now
+        # states its certainty in the non-match itself.
+        nm: NonMatchConfidence = llm.chat_json(
+            *non_match_confidence_prompt(parsed, mq), NonMatchConfidence
+        )
+        trace.append(f"gate: not a genuine match -> CLEAR (no risk call) confidence={nm.confidence}")
         return AdjudicationResult(
-            id=case.id, disposition="CLEAR", confidence=CLEAR_CONFIDENCE,
+            id=case.id, disposition="CLEAR", confidence=nm.confidence,
             match_quality=mq, risk=None,
-            rationale="No genuine match to the listed entity — cleared. " + mq.rationale,
+            rationale=("No genuine match to the listed entity — cleared. "
+                       + mq.rationale + " " + nm.rationale),
             trace=trace,
         )
 
