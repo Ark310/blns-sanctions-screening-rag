@@ -28,5 +28,5 @@ Thumbs.db
 compare_data/
 *.compare.jsonl
 
-# Live hybrid prompt config (per-deployment tuning); .example is committed
-config/hybrid_prompts.json
+# Service runtime logs
+logs/
