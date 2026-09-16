@@ -101,3 +101,41 @@ def test_hybrid_models_are_gone():
     for name in ("PromptOverrides", "HybridAdjudicateRequest", "HybridBatchRequest",
                  "BlockingCheck", "BlockingResult"):
         assert not hasattr(m, name), f"{name} survived the hybrid removal"
+
+
+def test_match_quality_coerces_object_shaped_field_lists():
+    """Observed live: shown the comparison-trace rows, qwen3:8b echoed that shape
+    into agreeing_fields as objects instead of field-name strings. Pydantic
+    rejected it, the retry loop repeated the same mistake, and the request 500ed
+    -- over a field the pipeline overwrites two lines later."""
+    from models.adjudication import MatchQuality
+    mq = MatchQuality.model_validate({
+        "level": "Low", "is_match": False, "rationale": "r",
+        "agreeing_fields": [
+            {"field": "name", "screened": "David Hale", "result": "EXACT"},
+            {"field": "address.country", "result": "EXACT"},
+        ],
+        "differing_fields": [{"field": "address.city", "result": "MISMATCH"}],
+    })
+    assert mq.agreeing_fields == ["name", "address.country"]
+    assert mq.differing_fields == ["address.city"]
+
+
+def test_match_quality_still_accepts_plain_strings():
+    from models.adjudication import MatchQuality
+    mq = MatchQuality.model_validate({
+        "level": "High", "is_match": True, "rationale": "r",
+        "agreeing_fields": ["name", "dob"], "differing_fields": [],
+    })
+    assert mq.agreeing_fields == ["name", "dob"]
+
+
+def test_match_quality_tolerates_odd_entries_without_crashing():
+    from models.adjudication import MatchQuality
+    mq = MatchQuality.model_validate({
+        "level": "Low", "is_match": False, "rationale": "r",
+        "agreeing_fields": ["name", {"no_field_key": 1}, None, 42],
+        "differing_fields": "address.city",          # a bare string, not a list
+    })
+    assert "name" in mq.agreeing_fields
+    assert mq.differing_fields == ["address.city"]

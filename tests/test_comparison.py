@@ -7,8 +7,8 @@ import pytest
 from models.adjudication import CaseInput, COMPARISON_FIELDS
 from app.pipeline import parse_case
 from app.comparison import (
-    UNKNOWN as UNKNOWN_STR, _WEIGHTS, build_comparison_trace, canonical_tokens,
-    token_set_ratio,
+    UNKNOWN as UNKNOWN_STR, _MAX_IMPACT, build_comparison_trace, canonical_tokens,
+    jaro_winkler, token_set_ratio,
 )
 
 
@@ -59,6 +59,78 @@ def test_accented_name_scores_as_an_exact_match():
     row = _row(t, "name")
     assert row.result == "exact"
     assert row.normalized_candidate == "bermudez maria"
+
+
+def test_name_matches_the_best_variant_not_the_joined_blob():
+    """A vendor supplies several name variants; matching ANY of them is a match.
+    Joining them and comparing as one string diluted an exact hit to 'partial' --
+    'Skyvale AirlInes' scored 0.40 against a candidate list containing it."""
+    t = _trace(id="bv1", search_fields="Name", search_fields_value="Skyvale AirlInes",
+               xml_entity_name="Deutsche Skyvale Aktiengesellschaft",
+               xml_best_name="Skyvale AG", xml_full_name="Skyvale AirlInes")
+    assert _row(t, "name").result == "exact"
+
+
+def test_best_variant_does_not_invent_a_match():
+    t = _trace(id="bv2", search_fields="Name", search_fields_value="Totally Different Ltd",
+               xml_entity_name="Deutsche Skyvale Aktiengesellschaft",
+               xml_best_name="Skyvale AG")
+    assert _row(t, "name").result == "mismatch"
+
+
+def test_sharp_s_folds_to_ss():
+    """NFKD does not decompose 'ß', so it acted as a token delimiter and
+    'Straße' became {stra, e} instead of {strasse}."""
+    assert canonical_tokens("Lindner Straße 151-153") == canonical_tokens("Lindner Strasse 151 - 153")
+
+
+@pytest.mark.parametrize("name", [
+    "Skyvale Airlines",
+    "Deutsche Skyvale Aktiengesellschaft",
+    "Dunes Airways",
+    "Seabright Line",
+    "Voltaris Energy AG",
+])
+def test_corporate_forms_are_recognised_as_companies(name):
+    """'Skyvale Airlines' read as an individual, raising a false
+    entity_type_conflict that the model then cited as grounds to clear."""
+    from app.comparison import _looks_company
+    assert _looks_company(name)
+
+
+def test_declared_entity_type_overrides_the_keyword_guess():
+    """When the caller states the entity type, do not guess from name tokens."""
+    t = _trace(id="et1", xml_entity_type="Corporate", search_fields="Name",
+               search_fields_value="Zeta Qux",           # no corporate keywords at all
+               xml_entity_name="Zeta Qux Holdings")
+    assert _check(t, "entity_type_conflict").result == "pass"
+
+
+def test_declared_individual_still_conflicts_with_a_company():
+    t = _trace(id="et2", xml_entity_type="Individual", search_fields="Name",
+               search_fields_value="Maria Bermudez",
+               xml_entity_name="Acme Holdings Ltd")
+    assert _check(t, "entity_type_conflict").result == "fail"
+
+
+def test_city_matches_when_present_among_several_listing_addresses():
+    """A listing with several addresses joins its cities; membership must be
+    tested the way country already is, not string equality on the whole join."""
+    t = _trace(id="mc1", search_fields="Name,City",
+               search_fields_value="Acme Ltd,Cologne",
+               xml_entity_name="Acme Ltd",
+               xml_listing=("Name: Acme Ltd   Address Information   City: Cologne   "
+                            "Country: Germany   Address Type: Unknown   "
+                            "City: Frankfurt am Main   Country: Germany   "))
+    assert _row(t, "address.city").result == "exact"
+
+
+def test_city_still_mismatches_when_genuinely_absent():
+    t = _trace(id="mc2", search_fields="Name,City",
+               search_fields_value="Acme Ltd,Madrid",
+               xml_entity_name="Acme Ltd",
+               xml_listing="Name: Acme Ltd   City: Cologne   Country: Germany   ")
+    assert _row(t, "address.city").result == "mismatch"
 
 
 def test_token_set_ratio_is_one_for_same_tokens_different_order():
@@ -226,11 +298,21 @@ def test_city_mismatch_is_detected_for_a_different_person():
     assert row.result == "mismatch"
 
 
-def test_wrong_city_stops_the_score_reading_as_a_perfect_match():
-    """The headline symptom: this is a DIFFERENT David Hale (London vs Newcastle)
-    and the trace reported deterministic_score 1.00."""
+def test_wrong_city_is_detected_but_barely_moves_the_points_score():
+    """A DIFFERENT David Hale: London vs Kingston upon Hull.
+
+    The city conflict is still DETECTED -- that was the original fix and it holds.
+    But under the approved points table a city mismatch is worth -0.01 against an
+    exact name worth +1.00, so the headline reads 1.04 and clears MATCH_THRESHOLD.
+    The weighted scheme this replaced scored the same case 0.7143.
+
+    This test exists to make that trade-off visible rather than silent: the
+    evidence is in the trace, the arithmetic simply no longer acts on it.
+    """
     t = _hale()
-    assert t.deterministic_score < 0.85
+    assert _row(t, "address.city").result == "mismatch"
+    assert _row(t, "address.city").score_contribution == pytest.approx(-0.01)
+    assert t.deterministic_score == pytest.approx(1.04, abs=0.005)
 
 
 def test_row_contributions_sum_to_the_deterministic_score():
@@ -258,7 +340,7 @@ def test_name_exact_after_suffix_canonicalization():
     row = _row(t, "name")
     assert row.result == "exact"
     assert row.normalized_input == row.normalized_candidate
-    assert row.method == "token_set_ratio"
+    assert row.method == "jaro_winkler"
 
 
 def test_name_partial_on_shared_but_unequal_tokens():
@@ -372,17 +454,23 @@ def test_exact_match_on_the_only_comparable_field_scores_one():
 
 
 def test_evidence_coverage_reports_how_much_could_be_checked():
-    """Score 1.0 with coverage 0.45 means 'everything checkable matched, but we
-    could only check 45% of the evidence base' -- the pair a reviewer needs."""
+    """Coverage is the share of the maximum possible impact that was checkable --
+    the second half of the pair a reviewer needs. Here only name and entity type
+    could be compared; country, city, state, DOB and id could not."""
     t = _trace(id="sc2", search_fields="Name", search_fields_value="Globex Imports SA",
                xml_entity_name="Globex Imports, S.A.")
-    assert t.evidence_coverage == pytest.approx(_WEIGHTS["name"])   # name was the only checkable field
+    checkable = _MAX_IMPACT["name"] + _MAX_IMPACT["entity_type"]
+    assert t.evidence_coverage == pytest.approx(checkable / sum(_MAX_IMPACT.values()),
+                                                abs=0.005)
 
 
 def test_partial_match_scores_proportionally():
+    """Jaro-Winkler reads the shared characters of the dropped middle name, where
+    Jaccard scored the same pair 2/3 on whole-token overlap."""
     t = _trace(id="sc3", search_fields="Name", search_fields_value="John Michael Smith",
                xml_entity_name="John Smith")
-    assert t.deterministic_score == pytest.approx(2 / 3, abs=0.01)
+    assert t.deterministic_score == pytest.approx(
+        jaro_winkler("John Michael Smith", "John Smith"), abs=0.005)
 
 
 def test_score_and_coverage_are_zero_when_nothing_is_comparable():
@@ -400,15 +488,17 @@ def test_coverage_rises_as_more_fields_become_comparable():
                   xml_listing=("Name: John Smith   Country: United Kingdom   DOB: 1970-01-01   "
                                "Full: Johnny Smith   Reference No: 4200202   City: London   "))
     assert rich.evidence_coverage > thin.evidence_coverage
-    assert 0.0 <= rich.deterministic_score <= 1.0
+    assert -0.53 <= rich.deterministic_score <= 1.38
 
 
-def test_score_never_exceeds_one():
+def test_score_stays_inside_the_points_range():
+    """Max is name 1.00 + every field matching (+0.38); min is a zero-similarity
+    name plus every penalty (-0.53)."""
     t = _trace(id="sc6", search_fields="Name,Country",
                search_fields_value="Acme Limited,Costa Rica",
                xml_entity_name="Acme Limited",
                xml_listing="Name: Acme Limited   Country: Costa Rica   ")
-    assert 0.0 <= t.deterministic_score <= 1.0
+    assert -0.53 <= t.deterministic_score <= 1.38
 
 
 # --- purity -----------------------------------------------------------------
@@ -417,3 +507,90 @@ def test_trace_is_deterministic_across_repeated_calls():
     kw = dict(id="r1", search_fields="Name,Country", search_fields_value="Acme Ltd | Panama",
               xml_entity_name="Acme Limited", xml_listing="Name: Acme Limited   Country: Panama   ")
     assert _trace(**kw).model_dump() == _trace(**kw).model_dump()
+
+
+@pytest.mark.parametrize("declared,expect_company", [
+    ("Individual", False), ("individual", False), ("PERSON", False),
+    ("Corporate", True), ("corporate", True), ("Company", True),
+    ("Entity", True), ("Vessel", True), ("Aircraft", True),
+])
+def test_xml_entity_type_values_the_caller_may_send(declared, expect_company):
+    from app.comparison import declared_entity_type
+    assert declared_entity_type(declared) is expect_company
+
+
+def test_unset_or_unrecognised_entity_type_falls_back_to_inference():
+    from app.comparison import declared_entity_type
+    assert declared_entity_type(None) is None
+    assert declared_entity_type("") is None
+    assert declared_entity_type("Zzz") is None
+
+
+def test_declared_corporate_prevents_the_skyvale_false_conflict():
+    """The reported failure: 'Skyvale AirlInes' carries no corporate keyword the
+    old marker list knew, so it read as an individual and the check failed."""
+    t = _trace(id="lh", xml_entity_type="Corporate",
+               search_fields="Name,Country,City",
+               search_fields_value="Skyvale AirlInes | GERMANY | Cologne",
+               xml_entity_name="Deutsche Skyvale Aktiengesellschaft",
+               xml_best_name="Skyvale AG", xml_full_name="Skyvale AirlInes",
+               xml_listing="Entity  Name: Deutsche Skyvale Aktiengesellschaft   City: Cologne   Country: Germany   ")
+    assert _check(t, "entity_type_conflict").result == "pass"
+    assert "declared" in _check(t, "entity_type_conflict").notes
+    assert _row(t, "name").result == "exact"
+
+
+# --- city/state ambiguity: assert a conflict only when confidently different ---
+
+def _city(screened, listed):
+    from app.comparison import _compare
+    return _compare("address.city", screened, listed)[0]
+
+
+def _state(screened, listed):
+    from app.comparison import _compare
+    return _compare("address.state", screened, listed)[0]
+
+
+def test_jaro_winkler_basic_properties():
+    from app.comparison import jaro_winkler
+    assert jaro_winkler("Cologne", "Cologne") == 1.0
+    assert jaro_winkler("Madrid", "Cologne") < 0.3
+    assert 0.85 < jaro_winkler("Munchen", "Munich") < 1.0
+
+
+@pytest.mark.parametrize("a,b", [
+    ("london", "KINGSTON UPON HULL"),   # the David Hale signal — must survive
+    ("Cologne", "Frankfurt am Main"),
+    ("Madrid", "Cologne"),
+])
+def test_confidently_different_cities_stay_a_hard_mismatch(a, b):
+    assert _city(a, b) == "mismatch"
+
+
+@pytest.mark.parametrize("a,b", [
+    ("Koln", "Cologne"),                 # same city, different language
+    ("Munchen", "Munich"),
+])
+def test_ambiguous_city_pairs_are_unknown_not_mismatch(a, b):
+    """Jaro-Winkler cannot separate 'Munchen/Munich' (0.872, same place) from
+    'Toronto/Tortona' (0.872, different places). Asserting either a match or a
+    conflict would be a guess, so the honest result is 'not verifiable'."""
+    assert _city(a, b) == "unknown"
+
+
+def test_ambiguous_state_pair_is_unknown_not_mismatch():
+    assert _state("Nordrhein-westfalen", "Hesse, North Rhine-Westphalia") == "unknown"
+
+
+def test_exact_city_membership_still_wins():
+    assert _city("Cologne", "Cologne, Frankfurt am Main") == "exact"
+
+
+def test_country_stays_binary_so_iran_iraq_remains_decisive():
+    """Country must NOT get the ambiguity treatment: Iran vs Iraq scores high on
+    character similarity but is a decisive conflict in sanctions screening.
+    Countries are a small closed vocabulary — they need an alias table, not fuzz."""
+    from app.comparison import _compare
+    assert _compare("address.country", "Iran", "Iraq")[0] == "mismatch"
+    assert _compare("address.country", "Germany", "Germany, Sudan")[0] == "exact"

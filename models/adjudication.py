@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Disposition = Literal["FLAG", "REVIEW", "CLEAR"]
 Level = Literal["High", "Medium", "Low"]
@@ -18,6 +18,12 @@ class CaseInput(BaseModel):
     id: str | None = None
     search_fields: str | None = None
     search_fields_value: str | None = None
+    # Entity type as supplied by the caller: "Individual" or "Corporate"
+    # (also accepts Company/Entity/Person/Vessel/Aircraft). When present it is
+    # AUTHORITATIVE -- the engine stops inferring type from name keywords, which
+    # misread "Skyvale AirlInes" as an individual and raised a false
+    # entity_type_conflict that the model then cited as grounds to clear.
+    xml_entity_type: str | None = None
     xml_entity_name: str | None = None
     xml_best_name: str | None = None
     xml_full_name: str | None = None
@@ -35,12 +41,46 @@ class ParsedCase(BaseModel):
     xml_score: float | None = None
 
 
+def _as_field_names(value):
+    """Coerce whatever the model emitted into a flat list of field-name strings.
+
+    Shown the comparison-trace rows, qwen3:8b echoes that shape back -- emitting
+    agreeing_fields as objects like {"field": "name", "result": "EXACT"} rather
+    than ["name"]. Strict validation rejected it, the retry loop reproduced the
+    same mistake, and the request failed with a 500 over a field the merged
+    pipeline overwrites from the deterministic trace two lines later. These lists
+    are advisory, so parse leniently rather than fail the whole adjudication.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if not isinstance(value, (list, tuple, set)):
+        return []
+    out = []
+    for item in value:
+        if isinstance(item, str):
+            name = item
+        elif isinstance(item, dict):
+            name = item.get("field") or item.get("name") or item.get("field_name")
+        else:
+            name = None
+        if isinstance(name, str) and name.strip():
+            out.append(name.strip())
+    return out
+
+
 class MatchQuality(BaseModel):
     level: Level
     is_match: bool
     agreeing_fields: list[str] = Field(default_factory=list)
     differing_fields: list[str] = Field(default_factory=list)
     rationale: str
+
+    @field_validator("agreeing_fields", "differing_fields", mode="before")
+    @classmethod
+    def _coerce_field_names(cls, v):
+        return _as_field_names(v)
 
 
 class SimilarityJudgment(BaseModel):
@@ -126,7 +166,7 @@ CompareResult = Literal["exact", "partial", "mismatch", "unknown"]
 # response (missing data -> result="unknown") so downstream consumers can render
 # a stable table instead of a variable-length list.
 COMPARISON_FIELDS = (
-    "name", "dob", "address", "address.city", "address.state",
+    "name", "entity_type", "dob", "address", "address.city", "address.state",
     "address.country", "id", "alias", "other",
 )
 

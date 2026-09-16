@@ -24,6 +24,7 @@ defects; fixing them there is a separate, opt-in change.
 """
 import re
 import unicodedata
+from datetime import datetime
 
 from ingest.parse import normalize_text
 from models.adjudication import (
@@ -44,6 +45,12 @@ _COMPANY_MARKERS = {
     "bank", "banking", "bancorp", "trust", "capital", "financial", "finance",
     "savings", "insurance", "assurance", "securities", "asset", "assets",
     "investment", "investments", "partners", "ventures", "fund", "funds",
+    # corporate forms and industry words that name companies rather than people
+    "aktiengesellschaft", "gesellschaft", "aktiebolag", "aandelen", "kabushiki",
+    "airline", "airlines", "airways", "air", "shipping", "line", "lines",
+    "logistics", "energy", "petroleum", "oil", "gas", "mining", "steel",
+    "pharma", "pharmaceutical", "technologies", "technology", "systems",
+    "solutions", "industries", "manufacturing", "motors", "telecom",
 }
 
 # Runs of single letters joined by periods -- "s.a.", "n.v.", "l.l.c." -- are one
@@ -65,19 +72,44 @@ _FIELD_ALIASES = (
     ("name", "name"),
 )
 
-# Relative importance of each field, summing to 1.0. City and street carry real
-# weight now that they are extracted from the listing: for common personal names
-# they are often the only thing distinguishing two different people, which is
-# exactly the "different David Hale" case.
-_WEIGHTS = {
-    "name": 0.35,
-    "address.country": 0.15,
-    "address.city": 0.15,
+# Name/alias similarity at or above this reads as the same party. It sets the row
+# LABEL and the name_overlap blocking check ONLY -- it never zeroes the score. A
+# name at 0.79 still contributes 0.79, so there is no cliff at the boundary.
+NAME_GATE = 0.80
+
+# deterministic_score at or above this is a match. Fields alone top out at +0.38,
+# so a weak name cannot be rescued by perfect geography; but a country conflict
+# (-0.20) can sink a name that cleared the gate.
+MATCH_THRESHOLD = 0.70
+
+# Points added on a match / subtracted on a mismatch. An `unknown` row scores 0:
+# absent data is not evidence of disagreement. Name and alias are NOT here --
+# they contribute their Jaro-Winkler score directly (0.00..1.00), counted once.
+_POINTS = {
+    # (match, mismatch)
+    "entity_type":     (0.00, -0.20),
+    "address.country": (0.05, -0.20),
+    "address.state":   (0.02, -0.02),
+    "address.city":    (0.01, -0.01),
+    "id":              (0.15,  0.00),   # an identifier conflict never penalises
+}
+
+# DOB is three-way rather than binary, so it cannot use the (match, mismatch)
+# shape above. `partial` means the two dates are within 366 days of each other.
+_DOB_POINTS = {"exact": 0.15, "partial": 0.05, "mismatch": -0.10}
+
+# Largest absolute swing each field can produce, used only as the denominator for
+# evidence_coverage -- "how much of the possible evidence was actually checkable".
+# `address` (street) and `other` are reported for audit but never scored, so they
+# are absent here and from _POINTS.
+_MAX_IMPACT = {
+    "name": 1.00,
+    "entity_type": 0.20,
+    "address.country": 0.20,
     "dob": 0.15,
-    "address": 0.05,
-    "address.state": 0.05,
-    "alias": 0.05,
-    "id": 0.05,
+    "id": 0.15,
+    "address.state": 0.02,
+    "address.city": 0.01,
 }
 
 # ingest.parse_listing only recognises fields terminated by 2+ spaces, so a listing
@@ -100,22 +132,59 @@ _TOLERANT = {
 }
 
 _RULES = {
-    "name": ("token_set_similarity", "token_set_ratio"),
-    "dob": ("date_compare_full", "exact_string"),
+    "name": ("name_similarity", "jaro_winkler"),
+    "entity_type": ("entity_type_compare", "declared_or_inferred"),
+    "dob": ("date_compare_full", "date_diff_days"),
     "address": ("token_set_similarity", "token_set_ratio"),
-    "address.city": ("exact_string", "exact_string"),
-    "address.state": ("exact_string", "exact_string"),
-    "address.country": ("country_map", "exact_string"),
+    "address.city": ("exact_or_place_ambiguity", "exact_string"),
+    "address.state": ("exact_or_place_ambiguity", "exact_string"),
+    "address.country": ("country_map", "alias_normalized_membership"),
     "id": ("id_exact", "numeric_clean_compare"),
-    "alias": ("token_set_similarity", "token_set_ratio"),
+    "alias": ("name_similarity", "jaro_winkler"),
     "other": ("not_applicable", "not_applicable"),
 }
+
+
+# Country variants that mean the same place. Without this, "USA" vs "United
+# States" scored a -0.20 mismatch on a pure formatting difference -- tied for the
+# heaviest penalty in the table. ISO-2 and ISO-3 codes are included for the same
+# set. Extend by adding a row; the flat lookup below is rebuilt from it.
+_COUNTRY_GROUPS = (
+    ("united states", ("us", "usa", "u s", "u s a", "united states",
+                       "united states of america", "america")),
+    ("united kingdom", ("uk", "gb", "gbr", "united kingdom", "great britain",
+                        "britain")),
+    ("united arab emirates", ("ae", "are", "uae", "united arab emirates")),
+    ("south korea", ("kr", "kor", "south korea", "republic of korea", "rok",
+                     "korea republic of")),
+    ("russia", ("ru", "rus", "russia", "russian federation")),
+    ("iran", ("ir", "irn", "iran", "islamic republic of iran")),
+    ("canada", ("ca", "can", "canada")),
+)
+_COUNTRY_CANON = {v: canon for canon, variants in _COUNTRY_GROUPS for v in variants}
+
+# Date layouts accepted for DOB. Order matters: DD/MM/YYYY is tried before
+# MM/DD/YYYY, so an ambiguous "03/04/1980" reads as 3 April. An unambiguous
+# "12/25/1980" fails the first pattern and falls through to the second.
+_DOB_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y",
+                "%d.%m.%Y", "%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y")
+
+# Two dates this far apart or less are treated as the same year of birth --
+# elapsed days, not a year-component comparison, so 1980-12-31 and 1981-01-02
+# are two days apart rather than "a different year".
+_DOB_WITHIN_DAYS = 366
 
 
 def _fold_diacritics(text: str) -> str:
     """Bermúdez -> Bermudez. The token split below treats any non-ASCII letter as
     a delimiter, so without this 'Bermúdez' becomes {fern, ndez} and scores 0.25
     against 'Bermudez' -- under-scoring every accented name in the corpus."""
+    # NFKD leaves 'ß' intact -- it is a letter, not an accented form -- so it
+    # would survive to the token split and act as a delimiter, turning "Straße"
+    # into {stra, e}. Map the known non-decomposing letters explicitly first.
+    for src, dst in (("ß", "ss"), ("Ø", "O"), ("ø", "o"), ("Æ", "AE"), ("æ", "ae"),
+                     ("Ð", "D"), ("ð", "d"), ("Þ", "TH"), ("þ", "th"), ("Ł", "L"), ("ł", "l")):
+        text = text.replace(src, dst)
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(c for c in decomposed if not unicodedata.combining(c))
 
@@ -135,8 +204,113 @@ def token_set_ratio(a: str | None, b: str | None) -> float:
     return len(ta & tb) / len(ta | tb)
 
 
+def jaro_winkler(a: str, b: str, prefix_weight: float = 0.05) -> float:
+    """Character-level similarity, 0..1. Prefix weight reduced from the classic 0.1
+    to cut prefix-driven false positives, matching the SQL screening engine."""
+    a = "".join(ch for ch in _fold_diacritics(a or "").upper() if ch.isalnum())
+    b = "".join(ch for ch in _fold_diacritics(b or "").upper() if ch.isalnum())
+    if a == b:
+        return 1.0 if a else 0.0
+    la, lb = len(a), len(b)
+    if not la or not lb:
+        return 0.0
+    window = max(max(la, lb) // 2 - 1, 0)
+    fa, fb = [False] * la, [False] * lb
+    matches = 0
+    for i in range(la):
+        for j in range(max(0, i - window), min(lb, i + window + 1)):
+            if not fb[j] and a[i] == b[j]:
+                fa[i] = fb[j] = True
+                matches += 1
+                break
+    if not matches:
+        return 0.0
+    sa = [a[i] for i in range(la) if fa[i]]
+    sb = [b[j] for j in range(lb) if fb[j]]
+    transpositions = sum(1 for x, y in zip(sa, sb) if x != y) // 2
+    jaro = ((matches / la) + (matches / lb) + ((matches - transpositions) / matches)) / 3
+    prefix = 0
+    for i in range(min(4, la, lb)):
+        if a[i] == b[i]:
+            prefix += 1
+        else:
+            break
+    return jaro + prefix * prefix_weight * (1.0 - jaro)
+
+
+# Below this, two place names are confidently different (measured: London vs
+# Kingston upon Hull 0.55, Cologne vs Frankfurt 0.40, Panama vs Costa Rica 0.52).
+# Above it, similarity is uninformative -- Munchen/Munich scores 0.872 and so does
+# Toronto/Tortona, which are different cities. No threshold separates translation
+# from coincidence, so the honest answer in that band is "not verifiable", not a
+# conflict. Deliberately NOT applied to country: Iran vs Iraq scores high but is a
+# decisive conflict, and countries are a small closed vocabulary that wants an
+# alias table instead.
+_PLACE_CONFLICT_MAX = 0.65
+
+
+def _norm_country(value: str | None) -> str:
+    """Lowercase, diacritics folded, punctuation to single spaces. Token ORDER is
+    preserved -- canonical_tokens returns a set, whose iteration order would make
+    multi-word country names non-deterministic."""
+    folded = _fold_diacritics(value or "").lower()
+    return " ".join(t for t in re.split(r"[^a-z0-9]+", folded) if t)
+
+
+def canonical_country(value: str | None) -> str:
+    """Resolve a country string to its canonical name, or return it normalised
+    when unknown. 'U.S.A.' -> 'united states'; 'Ruritania' -> 'ruritania'."""
+    normed = _norm_country(value)
+    return _COUNTRY_CANON.get(normed, normed)
+
+
+def parse_dob(value: str | None) -> "datetime.date | None":
+    """Parse a date of birth, or None when it cannot be read.
+
+    The engine previously compared DOB as raw strings, so '1965-03-12' and
+    '12 Mar 1965' read as a conflict and fed a fabricated dob_conflict=FAIL to
+    the model. None means 'not verifiable', which scores 0 -- never a penalty.
+    """
+    text = normalize_text(value or "").strip().rstrip(".")
+    if not text:
+        return None
+    for fmt in _DOB_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
 def _looks_company(text: str | None) -> bool:
     return bool(canonical_tokens(text) & _COMPANY_MARKERS)
+
+
+_COMPANY_WORDS = {"company", "corporate", "corporation", "entity", "organisation",
+                  "organization", "business", "vessel", "aircraft"}
+_PERSON_WORDS = {"individual", "person", "natural", "human"}
+
+
+def declared_entity_type(value: str | None) -> bool | None:
+    """True=company, False=individual, None=not stated.
+
+    A caller that knows the entity type is authoritative; keyword guessing from
+    name tokens is a fallback and gets it wrong on names carrying no corporate
+    word at all ("Skyvale Airlines" before 'airlines' was a marker).
+    """
+    tokens = canonical_tokens(value)
+    if tokens & _COMPANY_WORDS:
+        return True
+    if tokens & _PERSON_WORDS:
+        return False
+    return None
+
+
+def _listed_entity_type(raw_listing: str) -> bool | None:
+    """Entity type as stated by the listing itself, e.g. "Entity Type: Company"."""
+    m = re.search(r"Entity\s*Type\s*:\s*(.+?)(?:\s{2,}|\.\s|\.$|\n|$)",
+                  raw_listing or "", re.IGNORECASE)
+    return declared_entity_type(m.group(1)) if m else None
 
 
 def _align_search_fields(case: CaseInput) -> tuple[dict, str | None]:
@@ -220,14 +394,57 @@ def _compare(field: str, raw_in: str, raw_cand: str) -> tuple[str, float, str]:
         missing = "both sides" if not raw_in and not raw_cand else ("screened side" if not raw_in else "listing side")
         return UNKNOWN, 0.0, f"No value on the {missing}; not compared."
 
-    if field in ("name", "alias", "address"):
-        ratio = token_set_ratio(raw_in, raw_cand)
+    if field in ("name", "alias"):
+        # Jaro-Winkler on the whole string, NOT Jaccard token overlap. Jaccard
+        # scored "jon ewyler" vs "jon awyler" at 0.3333, because one changed
+        # character loses a whole token -- identical to "jon smith". Character-
+        # level similarity reads that pair at 0.9370.
+        #
+        # The listing supplies several variants (entity name, best name, full
+        # name; or several AKAs) joined with commas. Matching ANY ONE of them is
+        # a match, so score against the best variant rather than the whole join.
+        variants = [v.strip() for v in raw_cand.split(",") if v.strip()] or [raw_cand]
+        best = max(variants, key=lambda v: jaro_winkler(raw_in, v))
+        score = jaro_winkler(raw_in, best)
+        whole = jaro_winkler(raw_in, raw_cand)
+        if whole > score:            # the join itself aligns better
+            best, score = raw_cand, whole
+        note_of = "" if best == raw_cand else f" (best variant: {best})"
+        # NOTE the similarity is returned on every branch, mismatch included: the
+        # gate sets the label, it does not zero the contribution.
+        if score >= 1.0:
+            return "exact", 1.0, f"Jaro-Winkler 1.0000 - identical after folding.{note_of}"
+        if score >= NAME_GATE:
+            return "partial", score, (
+                f"Jaro-Winkler {score:.4f} >= {NAME_GATE:.2f} gate.{note_of}")
+        return "mismatch", score, (
+            f"Jaro-Winkler {score:.4f} < {NAME_GATE:.2f} gate; score still counted.{note_of}")
+
+    if field == "address":
+        # Street address is reported for audit but carries no points, so token
+        # overlap is sufficient here and needs no character-level scoring.
+        variants = [v.strip() for v in raw_cand.split(",") if v.strip()] or [raw_cand]
+        best = max(variants, key=lambda v: token_set_ratio(raw_in, v))
+        ratio = max(token_set_ratio(raw_in, best), token_set_ratio(raw_in, raw_cand))
         if ratio == 1.0:
             return "exact", 1.0, "All tokens shared after canonicalization."
         if ratio > 0.0:
-            shared = ", ".join(sorted(canonical_tokens(raw_in) & canonical_tokens(raw_cand)))
+            shared = ", ".join(sorted(canonical_tokens(raw_in) & canonical_tokens(best)))
             return "partial", ratio, f"Partial token overlap ({ratio:.2f}): {shared}."
         return "mismatch", 0.0, "No shared tokens."
+
+    if field == "dob":
+        screened_date, listed_date = parse_dob(raw_in), parse_dob(raw_cand)
+        if screened_date is None or listed_date is None:
+            side = "screened" if screened_date is None else "listing"
+            return UNKNOWN, 0.0, (f"Could not parse the {side} date of birth "
+                                  f"(screened: {raw_in}; listing: {raw_cand}); not compared.")
+        delta = abs((screened_date - listed_date).days)
+        if delta == 0:
+            return "exact", 1.0, "Dates of birth are identical."
+        if delta <= _DOB_WITHIN_DAYS:
+            return "partial", 1.0, f"Dates of birth are {delta} days apart (within one year)."
+        return "mismatch", 1.0, f"Dates of birth are {delta} days apart (more than one year)."
 
     if field == "id":
         a, b = re.sub(r"\D", "", raw_in), re.sub(r"\D", "", raw_cand)
@@ -235,14 +452,55 @@ def _compare(field: str, raw_in: str, raw_cand: str) -> tuple[str, float, str]:
             return UNKNOWN, 0.0, "No numeric identifier on one side; not compared."
         return ("exact", 1.0, "Identifiers match.") if a == b else ("mismatch", 0.0, "Identifiers differ.")
 
-    # dob, address.city, address.state, address.country -> normalized exact string
+    # address.city, address.state, address.country -> membership, not equality.
+    # A listing may carry several addresses, whose values are joined with commas;
+    # comparing the screened city against that whole join as one string reported
+    # "Cologne" vs "Cologne, Frankfurt am Main" as a MISMATCH.
     a, b = raw_in.strip().lower(), raw_cand.strip().lower()
-    if field == "address.country":
-        listed = {c.strip().lower() for c in raw_cand.split(",") if c.strip()}
+    if field in ("address.country", "address.city", "address.state"):
+        values = [v.strip() for v in raw_cand.split(",") if v.strip()]
+        if field == "address.country":
+            # Alias-aware: USA / U.S.A. / United States of America all resolve to
+            # one canonical name, so a formatting difference is no longer tied for
+            # the heaviest penalty in the table. City and state keep plain
+            # lowercase membership plus the ambiguity band below.
+            listed = {canonical_country(v) for v in values}
+            a = canonical_country(raw_in)
+        else:
+            listed = {v.lower() for v in values}
+        label = {"address.country": "Country", "address.city": "City",
+                 "address.state": "State"}[field]
         if a in listed:
-            return "exact", 1.0, f"Country overlap confirmed ({raw_in})."
-        return "mismatch", 0.0, f"No country overlap (screened: {raw_in}; listing: {raw_cand})."
+            return "exact", 1.0, f"{label} overlap confirmed ({raw_in})."
+        if field != "address.country":
+            # City/state only: a place may appear in another language. Assert a
+            # conflict only when the strings are confidently unrelated.
+            best = max((jaro_winkler(raw_in, v) for v in values), default=0.0)
+            if best > _PLACE_CONFLICT_MAX:
+                return UNKNOWN, 0.0, (
+                    f"{label} differs textually but is too similar to call "
+                    f"(best {best:.2f}); may be the same place written differently "
+                    f"(screened: {raw_in}; listing: {raw_cand}). Not counted either way.")
+        return "mismatch", 0.0, f"No {label.lower()} overlap (screened: {raw_in}; listing: {raw_cand})."
     return ("exact", 1.0, "Values match.") if a == b else ("mismatch", 0.0, "Values differ.")
+
+
+def _points(field: str, result: str, similarity: float) -> float:
+    """Points this row contributes to deterministic_score.
+
+    Name and alias contribute their Jaro-Winkler score directly (0.00..1.00) on
+    EVERY result including mismatch -- the 0.80 gate labels the row, it does not
+    zero it. DOB is three-way. Everything else is a (match, mismatch) pair, and an
+    `unknown` row always scores 0: absent data is not evidence of disagreement.
+    """
+    if result == UNKNOWN:
+        return 0.0
+    if field in ("name", "alias"):
+        return round(similarity, 4)
+    if field == "dob":
+        return _DOB_POINTS.get(result, 0.0)
+    match_points, mismatch_points = _POINTS.get(field, (0.0, 0.0))
+    return match_points if result in ("exact", "partial") else mismatch_points
 
 
 def _row(field: str, raw_in: str, raw_cand: str, extra_note: str = "") -> ComparisonRow:
@@ -257,15 +515,16 @@ def _row(field: str, raw_in: str, raw_cand: str, extra_note: str = "") -> Compar
         rule_applied=rule,
         method=method if result != UNKNOWN else "not_applicable",
         result=result,
-        score_contribution=round(similarity * _WEIGHTS.get(field, 0.0), 4),
+        score_contribution=round(_points(field, result, similarity), 4),
         notes=(extra_note + " " + notes).strip() if extra_note else notes,
     )
 
 
-def _blocking_checks(rows: dict[str, ComparisonRow], screened_name: str,
-                     listed_name: str) -> list[BlockingCheckRow]:
+def _blocking_checks(rows: dict[str, ComparisonRow]) -> list[BlockingCheckRow]:
+    """Every check reads its comparison row, so a check can never disagree with
+    the row it summarises."""
     country, dob = rows["address.country"], rows["dob"]
-    name = rows["name"]
+    name, entity = rows["name"], rows["entity_type"]
 
     if country.result == UNKNOWN:
         country_check = ("unknown", country.notes)
@@ -274,25 +533,28 @@ def _blocking_checks(rows: dict[str, ComparisonRow], screened_name: str,
     else:
         country_check = ("fail", country.notes)
 
-    if not screened_name or not listed_name:
-        entity_check = ("unknown", "Name missing on one side; entity type not determined.")
-    elif _looks_company(screened_name) != _looks_company(listed_name):
-        kinds = ("company", "individual") if _looks_company(screened_name) else ("individual", "company")
-        entity_check = ("fail", f"Screened party looks like a {kinds[0]} but listed entity looks like a {kinds[1]}.")
+    if entity.result == UNKNOWN:
+        entity_check = ("unknown", "Entity type not determined on one side.")
+    elif entity.result == "mismatch":
+        entity_check = ("fail", f"Screened party is a {entity.input_value} but listed "
+                                f"entity is a {entity.candidate_value}. {entity.notes}")
     else:
-        entity_check = ("pass", "Entity types are consistent.")
+        entity_check = ("pass", f"Entity types are consistent. {entity.notes}")
 
     if dob.result == UNKNOWN:
         dob_check = ("unknown", dob.notes)
-    elif dob.result == "exact":
-        dob_check = ("pass", "Dates of birth match.")
+    elif dob.result in ("exact", "partial"):
+        dob_check = ("pass", dob.notes)
     else:
-        dob_check = ("fail", f"Date of birth conflict (screened: {dob.input_value}; listing: {dob.candidate_value}).")
+        dob_check = ("fail", f"Date of birth conflict (screened: {dob.input_value}; "
+                             f"listing: {dob.candidate_value}). {dob.notes}")
 
+    # Mirrors the NAME_GATE exactly: exact/partial are at or above it, mismatch
+    # is below it. The row still contributed its Jaro-Winkler score either way.
     if name.result == UNKNOWN:
         name_check = ("unknown", name.notes)
     elif name.result == "mismatch":
-        name_check = ("fail", "No shared name tokens.")
+        name_check = ("fail", name.notes)
     else:
         name_check = ("pass", name.notes)
 
@@ -305,8 +567,36 @@ def _blocking_checks(rows: dict[str, ComparisonRow], screened_name: str,
     return [BlockingCheckRow(check=c, display_name=d, result=r, notes=n) for c, d, (r, n) in specs]
 
 
+def _type_label(value: bool | None) -> str:
+    return "" if value is None else ("company" if value else "individual")
+
+
+def _entity_type_labels(case: CaseInput, screened_name: str,
+                        listed_name: str) -> tuple[str, str, str]:
+    """(screened label, listed label, source note) for the entity_type row.
+
+    A type declared by the caller (xml_entity_type) or stated in the listing
+    ("Entity Type: ...") is AUTHORITATIVE. Guessing from name keywords is only the
+    fallback -- it read "Skyvale Airlines" as an individual and raised a false
+    conflict the model then cited as grounds to clear.
+    """
+    declared_screened = declared_entity_type(case.xml_entity_type)
+    declared_listed = _listed_entity_type(case.xml_listing or "")
+    screened = declared_screened if declared_screened is not None else (
+        _looks_company(screened_name) if screened_name else None)
+    listed = declared_listed if declared_listed is not None else (
+        _looks_company(listed_name) if listed_name else None)
+    stated = declared_screened is not None or declared_listed is not None
+    source = "Entity type declared." if stated else "Entity type inferred from the name."
+    return _type_label(screened), _type_label(listed), source
+
+
 def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTrace:
-    """Deterministic trace for one alert. Pure: same input -> same output."""
+    """Deterministic trace for one alert. Pure: same input -> same output.
+
+        deterministic_score = max(name JW, best alias JW) + sum(field points)
+        range -0.53 .. +1.38            match threshold MATCH_THRESHOLD (0.70)
+    """
     aligned, misalignment = _align_search_fields(case)
     candidates = _candidates(parsed, case.xml_listing or "")
 
@@ -315,9 +605,16 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
     screened_name = aligned.get("name") or (parsed.search.get("raw", "") if not aligned else "")
     listed_name = candidates.get("name", "")
 
+    et_screened, et_listed, et_note = _entity_type_labels(case, screened_name, listed_name)
+
     rows: dict[str, ComparisonRow] = {}
     for field in COMPARISON_FIELDS:
         if field == "other":
+            continue
+        if field == "entity_type":
+            # Not drawn from the screened field map: the type is declared on the
+            # request, stated in the listing, or inferred -- never a search field.
+            rows[field] = _row(field, et_screened, et_listed, extra_note=et_note)
             continue
         raw_in = screened_name if field == "name" else aligned.get(field, "")
         # An alias on the listing side is an alternate name for the same party, so
@@ -327,6 +624,18 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
         if field == "alias" and not raw_in and candidates.get("alias"):
             raw_in = screened_name
         rows[field] = _row(field, raw_in, candidates.get(field, ""))
+
+    # Name and alias answer the same question -- "is this the same party" -- so
+    # the score is max(name, alias), counted ONCE. The losing row keeps its own
+    # similarity in the notes for audit but contributes nothing.
+    name_row, alias_row = rows["name"], rows["alias"]
+    if alias_row.score_contribution > name_row.score_contribution:
+        loser, winner = name_row, "alias"
+    else:
+        loser, winner = alias_row, "name"
+    if loser.result != UNKNOWN:
+        loser.notes += f" Not counted: the {winner} match scores at least as high."
+    loser.score_contribution = 0.0
 
     leftover = {k: v for k, v in aligned.items() if k not in COMPARISON_FIELDS or k == "other"}
     note = misalignment or (f"Unmapped screened fields: {', '.join(sorted(leftover))}." if leftover else "")
@@ -340,27 +649,25 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
         or (f == "other" and note)
     ]
 
-    # Normalise by the weight that was actually comparable. A field the listing
-    # never carried contributes nothing to EITHER side of the ratio -- otherwise
-    # "no data" would be scored identically to "the values disagreed", and an
-    # exact match on the one available field would cap out at that field's weight.
-    achievable = sum(_WEIGHTS[r.field] for r in comparisons
-                     if r.field in _WEIGHTS and r.result != UNKNOWN)
-    earned = sum(r.score_contribution for r in comparisons)
-    total_weight = sum(_WEIGHTS.values())
+    # Points are absolute, so the rows add up to the headline with no rescaling --
+    # the previous scheme divided by the achievable weight, which is what made
+    # rows of 0.45 appear under a headline of 1.00.
+    score = sum(r.score_contribution for r in comparisons)
 
-    # Rescale each row by the same denominator so the rows visibly add up to the
-    # headline score. Leaving them raw made the trace self-contradictory: rows
-    # showing 0.45 under a deterministic_score of 1.00 read as fabricated.
-    if achievable:
-        for row in comparisons:
-            row.score_contribution = round(row.score_contribution / achievable, 4)
+    # Coverage still answers "how much of the possible evidence was checkable",
+    # now against the largest absolute swing each field can produce. Name and
+    # alias are one judgement, so they count once.
+    checkable = {r.field for r in comparisons if r.result != UNKNOWN}
+    if "alias" in checkable:
+        checkable.discard("alias")
+        checkable.add("name")
+    achievable = sum(_MAX_IMPACT[f] for f in checkable if f in _MAX_IMPACT)
 
     return ComparisonTrace(
-        blocking_checks=_blocking_checks(rows, screened_name, listed_name),
+        blocking_checks=_blocking_checks(rows),
         comparisons=comparisons,
-        deterministic_score=round(earned / achievable, 4) if achievable else 0.0,
-        evidence_coverage=round(achievable / total_weight, 4),
+        deterministic_score=round(score, 4),
+        evidence_coverage=round(achievable / sum(_MAX_IMPACT.values()), 4),
     )
 
 
@@ -455,5 +762,6 @@ def format_comparison_trace(trace: ComparisonTrace) -> str:
         "claim agreement or disagreement on it.\n\n"
         f"Blocking checks:\n{checks}\n\n"
         f"Field comparisons:\n{rows}\n\n"
-        f"Deterministic match score: {trace.deterministic_score:.2f} (0..1)"
+        f"Deterministic match score: {trace.deterministic_score:.4f} "
+        f"(range -0.53..+1.38; {MATCH_THRESHOLD:.2f} or higher reads as a match)"
     )
