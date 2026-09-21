@@ -80,7 +80,7 @@ def test_example_c_strong_name_but_everything_else_conflicts():
                      "Country: Canada  City: Toronto  State: Ontario  "
                      "DOB: 1980-06-15  "),
     )
-    assert t.deterministic_score == pytest.approx(0.4070, abs=0.0005)
+    assert t.deterministic_score == pytest.approx(0.2070, abs=0.0005)
     assert t.deterministic_score < MATCH_THRESHOLD
 
 
@@ -304,12 +304,12 @@ def test_unparseable_dob_scores_zero():
 
 # --- identification ---------------------------------------------------------
 
-def test_identification_match_adds_fifteen():
+def test_identification_match_adds_thirty():
     t = _trace(id="i1", search_fields="Name, Reference",
                search_fields_value="jon awyler | 4200202",
                xml_entity_name="Jon Awyler",
                xml_listing="Listed Name: Jon Awyler  Reference No: 4200202  ")
-    assert _row(t, "id").score_contribution == pytest.approx(0.15)
+    assert _row(t, "id").score_contribution == pytest.approx(0.30)
 
 
 def test_identification_mismatch_never_penalises():
@@ -351,8 +351,8 @@ def test_score_stays_inside_the_agreed_range():
                   xml_listing=("Entity Type: Individual  Listed Name: Jon Awyler  "
                                "Country: Canada  City: Toronto  State: Ontario  "
                                "DOB: 1970-01-01  Reference No: 4200202  "))
-    assert best.deterministic_score == pytest.approx(1.38, abs=0.005)
-    assert -0.53 <= best.deterministic_score <= 1.38
+    assert best.deterministic_score == pytest.approx(1.53, abs=0.005)
+    assert -0.08 <= best.deterministic_score <= 1.53
 
 
 def test_a_totally_dissimilar_name_scores_only_its_own_similarity():
@@ -375,10 +375,10 @@ def test_match_threshold_and_gate_are_named_constants():
 
 
 def test_evidence_coverage_uses_the_max_impact_denominator():
-    assert sum(_MAX_IMPACT.values()) == pytest.approx(1.73)
+    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.03)
     t = _example("Jon Ewyler")
     # name + entity_type + country + state + city checkable; dob + id are not.
-    expected = (1.00 + 0.20 + 0.20 + 0.02 + 0.01) / 1.73
+    expected = (1.00 + 0.20 + 0.20 + 0.02 + 0.01) / 2.03
     assert t.evidence_coverage == pytest.approx(expected, abs=0.005)
 
 

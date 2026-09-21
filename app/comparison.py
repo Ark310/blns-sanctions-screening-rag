@@ -98,17 +98,21 @@ _POINTS = {
     "address.country": (0.05, -0.20),
     "address.state":   (0.02, -0.02),
     "address.city":    (0.01, -0.01),
-    "id":              (0.15,  0.00),   # an identifier conflict never penalises
+    "id":              (0.30,  0.00),   # an identifier conflict never penalises
 }
 
 # DOB is three-way rather than binary, so it cannot use the (match, mismatch)
 # shape above. `partial` means the two dates are within 366 days of each other.
 #
-# The POSITIVES are awarded only when BOTH sides are confirmed individuals: a
+# Only an EXACT date is evidence of identity. Two dates a few months apart are
+# still two different dates, so `partial` is a weak negative rather than a weak
+# positive -- and, being negative, it applies unconditionally (see below).
+#
+# The POSITIVE is awarded only when BOTH sides are confirmed individuals: a
 # company has no meaningful date of birth, so a matching one is not evidence of
-# identity. The NEGATIVE always applies -- a conflict is evidence against
+# identity. The NEGATIVES always apply -- a conflicting date is evidence against
 # whatever the entity types are. An unverified type earns no credit either.
-_DOB_POINTS = {"exact": 0.15, "partial": 0.05, "mismatch": -0.10}
+_DOB_POINTS = {"exact": 0.15, "partial": -0.05, "mismatch": -0.30}
 
 # Largest absolute swing each field can produce, used only as the denominator for
 # evidence_coverage -- "how much of the possible evidence was actually checkable".
@@ -116,10 +120,10 @@ _DOB_POINTS = {"exact": 0.15, "partial": 0.05, "mismatch": -0.10}
 # are absent here and from _POINTS.
 _MAX_IMPACT = {
     "name": 1.00,
+    "dob": 0.30,
+    "id": 0.30,
     "entity_type": 0.20,
     "address.country": 0.20,
-    "dob": 0.15,
-    "id": 0.15,
     "address.state": 0.02,
     "address.city": 0.01,
 }
@@ -829,5 +833,5 @@ def format_comparison_trace(trace: ComparisonTrace) -> str:
         f"Blocking checks:\n{checks}\n\n"
         f"Field comparisons:\n{rows}\n\n"
         f"Deterministic match score: {trace.deterministic_score:.4f} "
-        f"(range 0.00..+1.38; {MATCH_THRESHOLD:.2f} or higher reads as a match)"
+        f"(range -0.08..+1.53; {MATCH_THRESHOLD:.2f} or higher reads as a match)"
     )

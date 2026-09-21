@@ -105,18 +105,26 @@ def test_blocking_checks_report_unknown_when_evaluation_was_skipped():
 
 def test_coverage_reflects_that_only_the_name_was_assessed():
     t = _full("Jon Smith")
-    assert t.evidence_coverage == pytest.approx(1.00 / 1.73, abs=0.005)
+    assert t.evidence_coverage == pytest.approx(1.00 / 2.03, abs=0.005)
 
 
 # --- 2. the 0.80 match threshold --------------------------------------------
 
 def test_threshold_is_now_eighty():
     """0.7140 used to read as a match; it no longer does."""
-    below = _full("Jon Ewyler", a_dob="1985-04-12", b_dob="1962-09-21")
-    assert below.deterministic_score == pytest.approx(0.9170, abs=0.0005)
-    assert below.deterministic_score >= MATCH_THRESHOLD
+    strong = _full("Jon Ewyler")            # matching DOB -> 1.1670
+    assert strong.deterministic_score == pytest.approx(1.1670, abs=0.0005)
+    assert strong.deterministic_score >= MATCH_THRESHOLD
     weak = _full("Jon Smith")
     assert weak.deterministic_score < MATCH_THRESHOLD
+
+
+def test_a_dob_conflict_now_falls_below_the_threshold():
+    """At the revised -0.30 a 23-year DOB gap drags an otherwise perfect case
+    under 0.80; at -0.10 it did not."""
+    t = _full("Jon Ewyler", a_dob="1985-04-12", b_dob="1962-09-21")
+    assert t.deterministic_score == pytest.approx(0.7170, abs=0.0005)
+    assert t.deterministic_score < MATCH_THRESHOLD
 
 
 # --- 3. DOB positives require two confirmed individuals ---------------------
@@ -139,11 +147,13 @@ def test_dob_earns_nothing_when_the_screened_party_is_an_entity():
     assert _row(t, "dob").score_contribution == 0.0
 
 
-def test_dob_within_a_year_also_earns_nothing_for_an_entity():
+def test_dob_within_a_year_penalises_an_entity_too():
+    """It is a NEGATIVE now (-0.05), and negatives are unconditional -- so unlike
+    the exact-date credit it is not withheld from an entity pair."""
     t = _full("Jon Awyler", b_type="Organization",
               a_dob="1985-04-12", b_dob="1985-11-30")
     assert _row(t, "dob").result == "partial"
-    assert _row(t, "dob").score_contribution == 0.0
+    assert _row(t, "dob").score_contribution == pytest.approx(-0.05)
 
 
 def test_dob_conflict_still_penalises_an_entity():
