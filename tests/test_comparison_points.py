@@ -80,7 +80,9 @@ def test_example_c_strong_name_but_everything_else_conflicts():
                      "Country: Canada  City: Toronto  State: Ontario  "
                      "DOB: 1980-06-15  "),
     )
-    assert t.deterministic_score == pytest.approx(0.2070, abs=0.0005)
+    # The DOB conflict is reported but scores 0.00: the screened party is declared
+    # Corporate and the listing Individual, so the row cannot bear on identity.
+    assert t.deterministic_score == pytest.approx(0.5070, abs=0.0005)
     assert t.deterministic_score < MATCH_THRESHOLD
 
 

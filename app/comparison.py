@@ -106,12 +106,15 @@ _POINTS = {
 #
 # Only an EXACT date is evidence of identity. Two dates a few months apart are
 # still two different dates, so `partial` is a weak negative rather than a weak
-# positive -- and, being negative, it applies unconditionally (see below).
+# positive.
 #
-# The POSITIVE is awarded only when BOTH sides are confirmed individuals: a
-# company has no meaningful date of birth, so a matching one is not evidence of
-# identity. The NEGATIVES always apply -- a conflicting date is evidence against
-# whatever the entity types are. An unverified type earns no credit either.
+# THE WHOLE ROW SCORES ONLY BETWEEN TWO DECLARED INDIVIDUALS. A date of birth is
+# a property of a person: comparing one against a company is meaningless, so it
+# must move the score in neither direction. Mixed types, two entities, and any
+# pair whose type could not be determined all contribute exactly 0.00 -- positive
+# and negative alike. "Declared" means stated via xml_entity_type or the
+# listing's "Entity Type:"; the keyword fallback is an inference, not a
+# confirmation, and cannot license DOB scoring.
 _DOB_POINTS = {"exact": 0.15, "partial": -0.05, "mismatch": -0.30}
 
 # Largest absolute swing each field can produce, used only as the denominator for
@@ -502,34 +505,33 @@ def _compare(field: str, raw_in: str, raw_cand: str) -> tuple[str, float, str]:
 
 
 def _points(field: str, result: str, similarity: float,
-            dob_positives: bool = True) -> float:
+            dob_applies: bool = True) -> float:
     """Points this row contributes to deterministic_score.
 
     Name and alias contribute their Jaro-Winkler score directly (0.00..1.00) on
     EVERY result including mismatch -- the 0.80 gate labels the row, it does not
-    zero it. DOB is three-way and its positives are conditional (see _DOB_POINTS).
-    Everything else is a (match, mismatch) pair, and an `unknown` row always
-    scores 0: absent data is not evidence of disagreement.
+    zero it. DOB is three-way and scores only between two declared individuals
+    (see _DOB_POINTS). Everything else is a (match, mismatch) pair, and an
+    `unknown` row always scores 0: absent data is not evidence of disagreement.
     """
     if result == UNKNOWN:
         return 0.0
     if field in ("name", "alias"):
         return round(similarity, 4)
     if field == "dob":
-        points = _DOB_POINTS.get(result, 0.0)
-        # Negatives always stand; positives need two confirmed individuals.
-        return points if (points < 0.0 or dob_positives) else 0.0
+        # Neither direction counts unless both sides are declared individuals.
+        return _DOB_POINTS.get(result, 0.0) if dob_applies else 0.0
     match_points, mismatch_points = _POINTS.get(field, (0.0, 0.0))
     return match_points if result in ("exact", "partial") else mismatch_points
 
 
 def _row(field: str, raw_in: str, raw_cand: str, extra_note: str = "",
-         dob_positives: bool = True) -> ComparisonRow:
+         dob_applies: bool = True) -> ComparisonRow:
     result, similarity, notes = _compare(field, raw_in, raw_cand)
     rule, method = _RULES[field]
-    if field == "dob" and result in ("exact", "partial") and not dob_positives:
-        notes += (" No credit awarded: a date of birth only evidences identity "
-                  "between two confirmed individuals.")
+    if field == "dob" and result != UNKNOWN and not dob_applies:
+        notes += (" Not scored in either direction: a date of birth only bears on "
+                  "identity between two declared individuals.")
     return ComparisonRow(
         field=field,
         input_value=raw_in or UNKNOWN,
@@ -539,7 +541,7 @@ def _row(field: str, raw_in: str, raw_cand: str, extra_note: str = "",
         rule_applied=rule,
         method=method if result != UNKNOWN else "not_applicable",
         result=result,
-        score_contribution=round(_points(field, result, similarity, dob_positives), 4),
+        score_contribution=round(_points(field, result, similarity, dob_applies), 4),
         notes=(extra_note + " " + notes).strip() if extra_note else notes,
     )
 
@@ -657,9 +659,9 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
     screened_name = aligned.get("name") or (parsed.search.get("raw", "") if not aligned else "")
     listed_name = candidates.get("name", "")
 
-    # A date of birth only evidences identity between two people. Anything less
+    # A date of birth only bears on identity between two people. Anything less
     # than two DECLARED individuals -- an entity on either side, or a type that was
-    # merely inferred from the name -- earns no DOB credit.
+    # merely inferred from the name -- means the DOB row scores 0.00 either way.
     et_screened, et_listed, et_note, both_individuals = _entity_type_labels(
         case, screened_name, listed_name)
 
@@ -702,7 +704,7 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
         else:
             raw_in, raw_cand, note = aligned.get(field, ""), candidates.get(field, ""), ""
         rows[field] = (
-            _row(field, raw_in, raw_cand, extra_note=note, dob_positives=both_individuals)
+            _row(field, raw_in, raw_cand, extra_note=note, dob_applies=both_individuals)
             if evaluate_fields else
             _skipped_row(field, raw_in, raw_cand, name_score, extra_note=note)
         )
@@ -833,5 +835,5 @@ def format_comparison_trace(trace: ComparisonTrace) -> str:
         f"Blocking checks:\n{checks}\n\n"
         f"Field comparisons:\n{rows}\n\n"
         f"Deterministic match score: {trace.deterministic_score:.4f} "
-        f"(range -0.08..+1.53; {MATCH_THRESHOLD:.2f} or higher reads as a match)"
+        f"(range 0.00..+1.53; {MATCH_THRESHOLD:.2f} or higher reads as a match)"
     )

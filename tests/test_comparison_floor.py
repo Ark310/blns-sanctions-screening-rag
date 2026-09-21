@@ -147,21 +147,22 @@ def test_dob_earns_nothing_when_the_screened_party_is_an_entity():
     assert _row(t, "dob").score_contribution == 0.0
 
 
-def test_dob_within_a_year_penalises_an_entity_too():
-    """It is a NEGATIVE now (-0.05), and negatives are unconditional -- so unlike
-    the exact-date credit it is not withheld from an entity pair."""
+def test_dob_within_a_year_does_not_touch_an_entity_pair():
+    """DOB scores only between two declared individuals -- the near-miss penalty
+    is withheld from a mixed pair exactly as the exact-date credit is."""
     t = _full("Jon Awyler", b_type="Organization",
               a_dob="1985-04-12", b_dob="1985-11-30")
     assert _row(t, "dob").result == "partial"
-    assert _row(t, "dob").score_contribution == pytest.approx(-0.05)
+    assert _row(t, "dob").score_contribution == 0.0
 
 
-def test_dob_conflict_still_penalises_an_entity():
-    """'if entity then we need to use the negatives' -- the -0.10 still applies."""
+def test_dob_conflict_does_not_penalise_an_entity():
+    """Superseded rule: DOB now has no effect at all unless both sides are
+    declared individuals. The conflict is still reported, it just scores 0.00."""
     t = _full("Jon Awyler", b_type="Organization",
               a_dob="1985-04-12", b_dob="1962-09-21")
     assert _row(t, "dob").result == "mismatch"
-    assert _row(t, "dob").score_contribution == pytest.approx(_DOB_POINTS["mismatch"])
+    assert _row(t, "dob").score_contribution == 0.0
 
 
 def test_unknown_entity_type_earns_no_dob_credit():

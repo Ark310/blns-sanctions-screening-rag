@@ -1,11 +1,14 @@
 """Tests for the revised DOB and Identification point values.
 
-  DOB exact        +0.15   (unchanged, still requires two declared individuals)
-  DOB <= 366 days  -0.05   (was +0.05 -- a near-miss date is now weak evidence
-                            AGAINST identity, and being negative it applies
-                            unconditionally, entity pairs included)
+  DOB exact        +0.15   (unchanged)
+  DOB <= 366 days  -0.05   (was +0.05 -- a near-miss date is weak evidence
+                            AGAINST identity, not for it)
   DOB >  366 days  -0.30   (was -0.10)
   Identification   +0.30   (was +0.15; a mismatch still never penalises)
+
+Every DOB value above applies ONLY between two DECLARED individuals. Mixed types,
+two entities, or a type that could not be determined score 0.00 in both
+directions -- a birth date cannot bear on identity when one side is a company.
 
 Pure functions only: no LLM, no Ollama, no Chroma.
 """
@@ -92,16 +95,21 @@ def test_dob_exact_is_still_withheld_from_an_entity_pair():
     assert _row(t, "dob").score_contribution == 0.0
 
 
-def test_dob_within_a_year_now_applies_to_an_entity_too():
-    """It became a negative, and negatives are unconditional. Previously an
-    entity pair scored 0.00 here."""
+def test_dob_within_a_year_does_not_touch_an_entity_pair():
+    """DOB moves the score in NEITHER direction unless both sides are declared
+    individuals -- the near-miss penalty is withheld just like the credit."""
     t = _dob("1970-01-01", "1970-11-30", b_type="Organization")
-    assert _row(t, "dob").score_contribution == pytest.approx(-0.05)
+    assert _row(t, "dob").result == "partial"
+    assert _row(t, "dob").score_contribution == 0.0
 
 
-def test_dob_conflict_still_penalises_an_entity_at_the_new_value():
+def test_dob_conflict_does_not_penalise_an_entity_pair():
+    """Comparing a birth date against a company is meaningless, so even a decade
+    of difference must not move the score."""
     t = _dob("1970-01-01", "1980-06-15", b_type="Organization")
-    assert _row(t, "dob").score_contribution == pytest.approx(-0.30)
+    assert _row(t, "dob").result == "mismatch"
+    assert _row(t, "dob").score_contribution == 0.0
+    assert "declared individuals" in _row(t, "dob").notes
 
 
 # --- derived figures --------------------------------------------------------
@@ -124,17 +132,33 @@ def test_best_possible_score_is_now_one_point_five_three():
     assert best.deterministic_score == pytest.approx(1.53, abs=0.005)
 
 
-def test_the_score_can_go_negative_again():
-    """Penalties now total -0.73, so a name only just clearing the 0.65 floor can
-    finish below zero. Under the previous values the minimum was 0.00."""
+def test_a_mixed_type_pair_drops_the_dob_from_the_arithmetic():
+    """Corporate screened against an individual listing: the DOB conflict is
+    reported but contributes nothing, so only the other penalties apply."""
     t = _trace(id="neg", search_fields="Name, Country, City, State, DOB",
                search_fields_value="jon awyler | panama | lima | piura | 1970-01-01",
                xml_entity_type="Corporate", xml_entity_name="jon ewyler",
                xml_listing=("Entity Type: Individual  Listed Name: jon ewyler  "
                             "Country: canada  City: toronto  State: ontario  "
                             "DOB: 1990-06-15  "))
-    # name 0.9370 - 0.20 entity - 0.20 country - 0.02 state - 0.01 city - 0.30 dob
-    assert t.deterministic_score == pytest.approx(0.2070, abs=0.005)
+    # name 0.9370 - 0.20 entity - 0.20 country - 0.02 state - 0.01 city, dob 0.00
+    assert _row(t, "dob").result == "mismatch"
+    assert _row(t, "dob").score_contribution == 0.0
+    assert t.deterministic_score == pytest.approx(0.5070, abs=0.005)
+
+
+def test_the_score_no_longer_reaches_below_zero():
+    """With DOB withheld from mixed pairs, the deepest reachable total is a pair
+    of individuals at the 0.65 floor taking every other penalty: 0.65 - 0.53."""
+    t = _trace(id="lowest", search_fields="Name, Country, City, State, DOB",
+               search_fields_value="jon awyler | panama | lima | piura | 1970-01-01",
+               xml_entity_type="Individual", xml_entity_name="jon ewyler",
+               xml_listing=("Entity Type: Individual  Listed Name: jon ewyler  "
+                            "Country: canada  City: toronto  State: ontario  "
+                            "DOB: 1990-06-15  "))
+    # name 0.9370 + 0.00 entity - 0.20 country - 0.02 state - 0.01 city - 0.30 dob
+    assert t.deterministic_score == pytest.approx(0.4070, abs=0.005)
+    assert t.deterministic_score >= 0.0
 
 
 # --- the live case this closes ---------------------------------------------
