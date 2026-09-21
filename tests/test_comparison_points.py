@@ -57,15 +57,15 @@ def test_example_a_near_identical_name_all_locations_agree():
     assert t.deterministic_score >= MATCH_THRESHOLD
 
 
-def test_example_b_name_below_gate_still_contributes_its_score():
-    """The correction that drove this change: a sub-gate name is NOT zeroed.
-    JW 0.6340 + 0.08 = 0.7140, which clears the 0.70 threshold even though the
-    name row is labelled mismatch."""
+def test_example_b_name_below_the_floor_is_not_rescued_by_its_fields():
+    """Originally scored 0.6340 + 0.08 = 0.7140 and read as a match. With
+    NAME_EVAL_FLOOR the agreeing fields are never consulted, so the score is the
+    name alone and the case correctly fails."""
     t = _example("Jon Smith")
     assert _row(t, "name").result == "mismatch"
     assert _check(t, "name_overlap").result == "fail"
-    assert t.deterministic_score == pytest.approx(0.7140, abs=0.0005)
-    assert t.deterministic_score >= MATCH_THRESHOLD
+    assert t.deterministic_score == pytest.approx(0.6340, abs=0.0005)
+    assert t.deterministic_score < MATCH_THRESHOLD
 
 
 def test_example_c_strong_name_but_everything_else_conflicts():
@@ -124,7 +124,7 @@ def test_absent_name_contributes_nothing():
     t = _trace(id="nn", search_fields="Country", search_fields_value="Canada",
                xml_listing="Country: Canada  ")
     assert [r.field for r in t.comparisons if r.field == "name"] == []
-    assert t.deterministic_score == pytest.approx(_POINTS["address.country"][0])
+    assert t.deterministic_score == 0.0
 
 
 def test_name_scores_against_the_best_listed_variant():
@@ -263,10 +263,12 @@ def test_unparseable_dob_is_unknown_not_a_conflict():
 
 
 def _dob_trace(screened, listed):
+    """Both types are DECLARED individual -- the DOB positives require that."""
     return _trace(id="d", search_fields="Name, DOB",
                   search_fields_value=f"jon awyler | {screened}",
-                  xml_entity_name="Jon Awyler",
-                  xml_listing=f"Listed Name: Jon Awyler  DOB: {listed}  ")
+                  xml_entity_type="Individual", xml_entity_name="Jon Awyler",
+                  xml_listing=("Entity Type: Individual  Listed Name: Jon Awyler  "
+                               f"DOB: {listed}  "))
 
 
 def test_dob_exact_adds_fifteen():
@@ -353,19 +355,23 @@ def test_score_stays_inside_the_agreed_range():
     assert -0.53 <= best.deterministic_score <= 1.38
 
 
-def test_worst_case_reaches_the_floor():
+def test_a_totally_dissimilar_name_scores_only_its_own_similarity():
     worst = _trace(id="lo", search_fields="Name, Country, City, State, DOB",
                    search_fields_value="zzzz | Panama | Lima | Piura | 1970-01-01",
                    xml_entity_type="Corporate", xml_entity_name="Qqqq",
                    xml_listing=("Entity Type: Individual  Listed Name: Qqqq  "
                                 "Country: Canada  City: Toronto  State: Ontario  "
                                 "DOB: 1990-06-15  "))
-    assert worst.deterministic_score == pytest.approx(-0.53, abs=0.005)
+    # NAME_EVAL_FLOOR means the penalties are never reached: the name is 0.00,
+    # nothing else is compared, and the score can no longer go negative. The old
+    # scheme bottomed out at -0.53; that floor is now unreachable.
+    assert worst.deterministic_score == pytest.approx(0.0, abs=0.005)
+    assert worst.deterministic_score >= 0.0
 
 
 def test_match_threshold_and_gate_are_named_constants():
     assert NAME_GATE == pytest.approx(0.80)
-    assert MATCH_THRESHOLD == pytest.approx(0.70)
+    assert MATCH_THRESHOLD == pytest.approx(0.80)
 
 
 def test_evidence_coverage_uses_the_max_impact_denominator():

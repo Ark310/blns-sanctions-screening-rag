@@ -107,10 +107,22 @@ def test_declared_entity_type_overrides_the_keyword_guess():
 
 
 def test_declared_individual_still_conflicts_with_a_company():
+    """Names must clear NAME_EVAL_FLOOR before any field is compared, so this
+    pairs identical names and lets the declared/inferred types disagree."""
     t = _trace(id="et2", xml_entity_type="Individual", search_fields="Name",
-               search_fields_value="Maria Bermudez",
+               search_fields_value="Acme Holdings Ltd",
                xml_entity_name="Acme Holdings Ltd")
     assert _check(t, "entity_type_conflict").result == "fail"
+
+
+def test_entity_type_is_not_checked_below_the_name_floor():
+    """A person's name against a company's scores 0.4429 -- far below 0.65 -- so
+    no field is compared and the check reports unknown rather than fail."""
+    t = _trace(id="et2b", xml_entity_type="Individual", search_fields="Name",
+               search_fields_value="Maria Bermudez",
+               xml_entity_name="Acme Holdings Ltd")
+    assert _check(t, "entity_type_conflict").result == "unknown"
+    assert _row(t, "entity_type").method == "not_evaluated"
 
 
 def test_city_matches_when_present_among_several_listing_addresses():
@@ -417,14 +429,19 @@ def test_no_entity_conflict_between_a_bank_and_its_subsidiary():
 
 
 def test_person_still_conflicts_with_a_bank():
-    t = _trace(id="bank2", search_fields="Name", search_fields_value="Maria Bermudez",
+    """'bank' must read as a company marker. Names are matched so the floor is
+    cleared and the declared-individual/inferred-company conflict can surface."""
+    t = _trace(id="bank2", xml_entity_type="Individual", search_fields="Name",
+               search_fields_value="The Bank of Port Aurora",
                xml_entity_name="The Bank of Port Aurora")
     assert _check(t, "entity_type_conflict").result == "fail"
 
 
 def test_entity_type_conflict_detected_for_company_vs_person():
+    """Company inferred on the screened side, individual declared by the listing."""
     t = _trace(id="b3", search_fields="Name", search_fields_value="Acme Holdings Ltd",
-               xml_entity_name="Maria Bermudez")
+               xml_entity_name="Acme Holdings Ltd",
+               xml_listing="Entity Type: Individual   Listed Name: Acme Holdings Ltd   ")
     assert _check(t, "entity_type_conflict").result == "fail"
 
 

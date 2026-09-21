@@ -77,10 +77,17 @@ _FIELD_ALIASES = (
 # name at 0.79 still contributes 0.79, so there is no cliff at the boundary.
 NAME_GATE = 0.80
 
+# Below this, the parties are too dissimilar to be worth comparing at all: NO
+# other field is evaluated. Observed defect -- "nawoon idrafiy" vs "rafiy farvi"
+# (0.6316) had city, country and DOB all agreeing, which added +0.21 on top of a
+# name the system had already labelled a mismatch and carried the total to 0.8416.
+# Agreeing fields must not rescue a name this weak.
+NAME_EVAL_FLOOR = 0.65
+
 # deterministic_score at or above this is a match. Fields alone top out at +0.38,
 # so a weak name cannot be rescued by perfect geography; but a country conflict
 # (-0.20) can sink a name that cleared the gate.
-MATCH_THRESHOLD = 0.70
+MATCH_THRESHOLD = 0.80
 
 # Points added on a match / subtracted on a mismatch. An `unknown` row scores 0:
 # absent data is not evidence of disagreement. Name and alias are NOT here --
@@ -96,6 +103,11 @@ _POINTS = {
 
 # DOB is three-way rather than binary, so it cannot use the (match, mismatch)
 # shape above. `partial` means the two dates are within 366 days of each other.
+#
+# The POSITIVES are awarded only when BOTH sides are confirmed individuals: a
+# company has no meaningful date of birth, so a matching one is not evidence of
+# identity. The NEGATIVE always applies -- a conflict is evidence against
+# whatever the entity types are. An unverified type earns no credit either.
 _DOB_POINTS = {"exact": 0.15, "partial": 0.05, "mismatch": -0.10}
 
 # Largest absolute swing each field can produce, used only as the denominator for
@@ -485,27 +497,35 @@ def _compare(field: str, raw_in: str, raw_cand: str) -> tuple[str, float, str]:
     return ("exact", 1.0, "Values match.") if a == b else ("mismatch", 0.0, "Values differ.")
 
 
-def _points(field: str, result: str, similarity: float) -> float:
+def _points(field: str, result: str, similarity: float,
+            dob_positives: bool = True) -> float:
     """Points this row contributes to deterministic_score.
 
     Name and alias contribute their Jaro-Winkler score directly (0.00..1.00) on
     EVERY result including mismatch -- the 0.80 gate labels the row, it does not
-    zero it. DOB is three-way. Everything else is a (match, mismatch) pair, and an
-    `unknown` row always scores 0: absent data is not evidence of disagreement.
+    zero it. DOB is three-way and its positives are conditional (see _DOB_POINTS).
+    Everything else is a (match, mismatch) pair, and an `unknown` row always
+    scores 0: absent data is not evidence of disagreement.
     """
     if result == UNKNOWN:
         return 0.0
     if field in ("name", "alias"):
         return round(similarity, 4)
     if field == "dob":
-        return _DOB_POINTS.get(result, 0.0)
+        points = _DOB_POINTS.get(result, 0.0)
+        # Negatives always stand; positives need two confirmed individuals.
+        return points if (points < 0.0 or dob_positives) else 0.0
     match_points, mismatch_points = _POINTS.get(field, (0.0, 0.0))
     return match_points if result in ("exact", "partial") else mismatch_points
 
 
-def _row(field: str, raw_in: str, raw_cand: str, extra_note: str = "") -> ComparisonRow:
+def _row(field: str, raw_in: str, raw_cand: str, extra_note: str = "",
+         dob_positives: bool = True) -> ComparisonRow:
     result, similarity, notes = _compare(field, raw_in, raw_cand)
     rule, method = _RULES[field]
+    if field == "dob" and result in ("exact", "partial") and not dob_positives:
+        notes += (" No credit awarded: a date of birth only evidences identity "
+                  "between two confirmed individuals.")
     return ComparisonRow(
         field=field,
         input_value=raw_in or UNKNOWN,
@@ -515,8 +535,30 @@ def _row(field: str, raw_in: str, raw_cand: str, extra_note: str = "") -> Compar
         rule_applied=rule,
         method=method if result != UNKNOWN else "not_applicable",
         result=result,
-        score_contribution=round(_points(field, result, similarity), 4),
+        score_contribution=round(_points(field, result, similarity, dob_positives), 4),
         notes=(extra_note + " " + notes).strip() if extra_note else notes,
+    )
+
+
+def _skipped_row(field: str, raw_in: str, raw_cand: str, name_score: float,
+                 extra_note: str = "") -> ComparisonRow:
+    """A row that was deliberately NOT compared because the name fell below
+    NAME_EVAL_FLOOR. Emitted rather than omitted so the trace shows an auditor
+    what was available and why it was not consulted."""
+    rule, _method = _RULES[field]
+    note = (f"Not evaluated: the name/alias score {name_score:.4f} is below the "
+            f"{NAME_EVAL_FLOOR:.2f} floor, so no further fields were compared.")
+    return ComparisonRow(
+        field=field,
+        input_value=raw_in or UNKNOWN,
+        candidate_value=raw_cand or UNKNOWN,
+        normalized_input=" ".join(sorted(canonical_tokens(raw_in))) or UNKNOWN,
+        normalized_candidate=" ".join(sorted(canonical_tokens(raw_cand))) or UNKNOWN,
+        rule_applied=rule,
+        method="not_evaluated",
+        result=UNKNOWN,
+        score_contribution=0.0,
+        notes=(extra_note + " " + note).strip() if extra_note else note,
     )
 
 
@@ -572,13 +614,18 @@ def _type_label(value: bool | None) -> str:
 
 
 def _entity_type_labels(case: CaseInput, screened_name: str,
-                        listed_name: str) -> tuple[str, str, str]:
-    """(screened label, listed label, source note) for the entity_type row.
+                        listed_name: str) -> tuple[str, str, str, bool]:
+    """(screened label, listed label, source note, both declared individual).
 
     A type declared by the caller (xml_entity_type) or stated in the listing
     ("Entity Type: ...") is AUTHORITATIVE. Guessing from name keywords is only the
     fallback -- it read "Skyvale Airlines" as an individual and raised a false
     conflict the model then cited as grounds to clear.
+
+    The fourth value gates the DOB positives, and deliberately requires the type
+    to have been DECLARED on both sides. The keyword fallback returns "individual"
+    for any name without a company marker, which is an inference, not a
+    confirmation -- and an unverified type must never earn credit.
     """
     declared_screened = declared_entity_type(case.xml_entity_type)
     declared_listed = _listed_entity_type(case.xml_listing or "")
@@ -588,7 +635,8 @@ def _entity_type_labels(case: CaseInput, screened_name: str,
         _looks_company(listed_name) if listed_name else None)
     stated = declared_screened is not None or declared_listed is not None
     source = "Entity type declared." if stated else "Entity type inferred from the name."
-    return _type_label(screened), _type_label(listed), source
+    both_declared_individual = declared_screened is False and declared_listed is False
+    return _type_label(screened), _type_label(listed), source, both_declared_individual
 
 
 def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTrace:
@@ -605,30 +653,28 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
     screened_name = aligned.get("name") or (parsed.search.get("raw", "") if not aligned else "")
     listed_name = candidates.get("name", "")
 
-    et_screened, et_listed, et_note = _entity_type_labels(case, screened_name, listed_name)
+    # A date of birth only evidences identity between two people. Anything less
+    # than two DECLARED individuals -- an entity on either side, or a type that was
+    # merely inferred from the name -- earns no DOB credit.
+    et_screened, et_listed, et_note, both_individuals = _entity_type_labels(
+        case, screened_name, listed_name)
 
     rows: dict[str, ComparisonRow] = {}
-    for field in COMPARISON_FIELDS:
-        if field == "other":
-            continue
-        if field == "entity_type":
-            # Not drawn from the screened field map: the type is declared on the
-            # request, stated in the listing, or inferred -- never a search field.
-            rows[field] = _row(field, et_screened, et_listed, extra_note=et_note)
-            continue
-        raw_in = screened_name if field == "name" else aligned.get(field, "")
-        # An alias on the listing side is an alternate name for the same party, so
-        # it is compared against the screened name -- but only when the listing
-        # actually has aliases. Otherwise this would invent an input_value for a
-        # row that has nothing to compare against.
-        if field == "alias" and not raw_in and candidates.get("alias"):
-            raw_in = screened_name
-        rows[field] = _row(field, raw_in, candidates.get(field, ""))
+
+    # Name and alias run FIRST: they decide whether anything else is evaluated.
+    # An alias on the listing side is an alternate name for the same party, so it
+    # is compared against the screened name -- but only when the listing actually
+    # has aliases, otherwise this would invent an input_value for a row with
+    # nothing to compare against.
+    alias_in = aligned.get("alias", "") or (screened_name if candidates.get("alias") else "")
+    rows["name"] = _row("name", screened_name, candidates.get("name", ""))
+    rows["alias"] = _row("alias", alias_in, candidates.get("alias", ""))
 
     # Name and alias answer the same question -- "is this the same party" -- so
     # the score is max(name, alias), counted ONCE. The losing row keeps its own
     # similarity in the notes for audit but contributes nothing.
     name_row, alias_row = rows["name"], rows["alias"]
+    name_score = max(name_row.score_contribution, alias_row.score_contribution)
     if alias_row.score_contribution > name_row.score_contribution:
         loser, winner = name_row, "alias"
     else:
@@ -636,6 +682,26 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
     if loser.result != UNKNOWN:
         loser.notes += f" Not counted: the {winner} match scores at least as high."
     loser.score_contribution = 0.0
+
+    # Below the floor the two parties are too dissimilar to be worth comparing at
+    # all. Every remaining row is still EMITTED -- marked not_evaluated -- so the
+    # trace shows what was available and why it was not consulted.
+    evaluate_fields = name_score >= NAME_EVAL_FLOOR
+
+    for field in COMPARISON_FIELDS:
+        if field in ("name", "alias", "other"):
+            continue
+        if field == "entity_type":
+            # Not drawn from the screened field map: the type is declared on the
+            # request, stated in the listing, or inferred -- never a search field.
+            raw_in, raw_cand, note = et_screened, et_listed, et_note
+        else:
+            raw_in, raw_cand, note = aligned.get(field, ""), candidates.get(field, ""), ""
+        rows[field] = (
+            _row(field, raw_in, raw_cand, extra_note=note, dob_positives=both_individuals)
+            if evaluate_fields else
+            _skipped_row(field, raw_in, raw_cand, name_score, extra_note=note)
+        )
 
     leftover = {k: v for k, v in aligned.items() if k not in COMPARISON_FIELDS or k == "other"}
     note = misalignment or (f"Unmapped screened fields: {', '.join(sorted(leftover))}." if leftover else "")
@@ -763,5 +829,5 @@ def format_comparison_trace(trace: ComparisonTrace) -> str:
         f"Blocking checks:\n{checks}\n\n"
         f"Field comparisons:\n{rows}\n\n"
         f"Deterministic match score: {trace.deterministic_score:.4f} "
-        f"(range -0.53..+1.38; {MATCH_THRESHOLD:.2f} or higher reads as a match)"
+        f"(range 0.00..+1.38; {MATCH_THRESHOLD:.2f} or higher reads as a match)"
     )
