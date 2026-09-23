@@ -15,7 +15,7 @@ import pytest
 
 from app.comparison import (
     MATCH_THRESHOLD, NAME_GATE, _MAX_IMPACT, _POINTS, _DOB_POINTS,
-    build_comparison_trace, jaro_winkler, parse_dob,
+    build_comparison_trace, jaro_winkler, parse_dob, per_token_jaro_winkler,
 )
 from app.pipeline import parse_case
 from models.adjudication import CaseInput, COMPARISON_FIELDS
@@ -51,9 +51,9 @@ def _example(listed_name, **over):
 
 
 def test_example_a_near_identical_name_all_locations_agree():
-    """Name JW 0.9370 + country 0.05 + state 0.02 + city 0.01 = 1.0170."""
+    """Name 0.9444 + country 0.05 + state 0.02 + city 0.01 = 1.0244."""
     t = _example("Jon Ewyler")
-    assert t.deterministic_score == pytest.approx(1.0170, abs=0.0005)
+    assert t.deterministic_score == pytest.approx(1.0244, abs=0.0005)
     assert t.deterministic_score >= MATCH_THRESHOLD
 
 
@@ -64,7 +64,7 @@ def test_example_b_name_below_the_floor_is_not_rescued_by_its_fields():
     t = _example("Jon Smith")
     assert _row(t, "name").result == "mismatch"
     assert _check(t, "name_overlap").result == "fail"
-    assert t.deterministic_score == pytest.approx(0.6340, abs=0.0005)
+    assert t.deterministic_score == pytest.approx(0.5000, abs=0.0005)
     assert t.deterministic_score < MATCH_THRESHOLD
 
 
@@ -82,17 +82,17 @@ def test_example_c_strong_name_but_everything_else_conflicts():
     )
     # The DOB conflict is reported but scores 0.00: the screened party is declared
     # Corporate and the listing Individual, so the row cannot bear on identity.
-    assert t.deterministic_score == pytest.approx(0.5070, abs=0.0005)
+    assert t.deterministic_score == pytest.approx(0.5144, abs=0.0005)
     assert t.deterministic_score < MATCH_THRESHOLD
 
 
 # --- name rule: Jaro-Winkler, not Jaccard -----------------------------------
 
-def test_name_uses_jaro_winkler_not_token_overlap():
-    """Jaccard scored jon awyler/jon ewyler at 0.3333 because one changed
-    character loses a whole token. JW reads the characters."""
+def test_name_uses_per_token_jaro_winkler():
+    """Jaccard scored jon awyler/jon ewyler 0.3333, whole-string JW 0.9370;
+    per-token pairs jon<->jon and awyler<->ewyler: (1.0000 + 0.8889) / 2."""
     t = _example("Jon Ewyler")
-    assert _row(t, "name").score_contribution == pytest.approx(0.9370, abs=0.0005)
+    assert _row(t, "name").score_contribution == pytest.approx(0.9444, abs=0.0005)
 
 
 @pytest.mark.parametrize("listed,expect_result", [
@@ -116,8 +116,8 @@ def test_gate_does_not_change_the_contribution():
     """A name either side of 0.80 contributes its own JW score, so there is no
     cliff at the gate -- only the label changes."""
     below = _row(_example("Jon Smith"), "name")
-    assert below.score_contribution == pytest.approx(jaro_winkler("jon awyler", "Jon Smith"),
-                                                     abs=0.0005)
+    assert below.score_contribution == pytest.approx(
+        per_token_jaro_winkler("jon awyler", "Jon Smith"), abs=0.0005)
 
 
 def test_absent_name_contributes_nothing():

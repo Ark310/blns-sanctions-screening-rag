@@ -8,7 +8,7 @@ from models.adjudication import CaseInput, COMPARISON_FIELDS
 from app.pipeline import parse_case
 from app.comparison import (
     UNKNOWN as UNKNOWN_STR, _MAX_IMPACT, build_comparison_trace, canonical_tokens,
-    jaro_winkler, token_set_ratio,
+    jaro_winkler, per_token_jaro_winkler, token_set_ratio,
 )
 
 
@@ -352,13 +352,17 @@ def test_name_exact_after_suffix_canonicalization():
     row = _row(t, "name")
     assert row.result == "exact"
     assert row.normalized_input == row.normalized_candidate
-    assert row.method == "jaro_winkler"
+    assert row.method == "per_token_jaro_winkler"
 
 
-def test_name_partial_on_shared_but_unequal_tokens():
+def test_name_with_an_extra_middle_name_falls_below_the_gate():
+    """Per-token V2 divides by the LONGER token count, so the middle name the
+    listing lacks costs a third: 2 of 3 tokens matched -> 0.6667, below the 0.80
+    gate. Whole-string JW scored this 0.8241 (partial)."""
     t = _trace(id="n2", search_fields="Name", search_fields_value="John Michael Smith",
                xml_entity_name="John Smith")
-    assert _row(t, "name").result == "partial"
+    assert _row(t, "name").result == "mismatch"
+    assert _row(t, "name").score_contribution == pytest.approx(0.6667, abs=0.0005)
 
 
 def test_name_mismatch_on_disjoint_tokens():
@@ -487,7 +491,7 @@ def test_partial_match_scores_proportionally():
     t = _trace(id="sc3", search_fields="Name", search_fields_value="John Michael Smith",
                xml_entity_name="John Smith")
     assert t.deterministic_score == pytest.approx(
-        jaro_winkler("John Michael Smith", "John Smith"), abs=0.005)
+        per_token_jaro_winkler("John Michael Smith", "John Smith"), abs=0.005)
 
 
 def test_score_and_coverage_are_zero_when_nothing_is_comparable():

@@ -151,7 +151,7 @@ _TOLERANT = {
 }
 
 _RULES = {
-    "name": ("name_similarity", "jaro_winkler"),
+    "name": ("name_similarity", "per_token_jaro_winkler"),
     "entity_type": ("entity_type_compare", "declared_or_inferred"),
     "dob": ("date_compare_full", "date_diff_days"),
     "address": ("token_set_similarity", "token_set_ratio"),
@@ -159,7 +159,7 @@ _RULES = {
     "address.state": ("exact_or_place_ambiguity", "exact_string"),
     "address.country": ("country_map", "alias_normalized_membership"),
     "id": ("id_exact", "numeric_clean_compare"),
-    "alias": ("name_similarity", "jaro_winkler"),
+    "alias": ("name_similarity", "per_token_jaro_winkler"),
     "other": ("not_applicable", "not_applicable"),
 }
 
@@ -255,6 +255,41 @@ def jaro_winkler(a: str, b: str, prefix_weight: float = 0.05) -> float:
         else:
             break
     return jaro + prefix * prefix_weight * (1.0 - jaro)
+
+
+def per_token_jaro_winkler(a: str | None, b: str | None) -> float:
+    """Name similarity that ignores word order. 0..1.
+
+    Tokens are paired one-to-one, best pair first: every (screened, listed) token
+    pair is scored with Jaro-Winkler, then pairs are taken highest-first, each
+    token used at most once. The matched similarities are summed and divided by
+    the LONGER token count.
+
+    Why per-token: whole-string JW compared "OCAWABANTAVEN" with "BINTAVENOCAWA"
+    and scored the same person 0.6467 -- below the evaluation floor -- because the
+    listing was surname-first. Paired by token it reads 0.9296 in any order.
+
+    Why the LONGER count: tokens one side does not have must cost something, or a
+    person matches their own company perfectly ("rafiy farvi" vs "rafiy farvi
+    trading llc" would be 1.00). Here it is 0.50.
+
+    Why best-first rather than left-to-right: a left-to-right greedy lets an early
+    token steal the partner of a later one -- "awyler" could consume "jon" before
+    "jon" meets its exact twin.
+    """
+    ta, tb = sorted(canonical_tokens(a)), sorted(canonical_tokens(b))
+    if not ta or not tb:
+        return 0.0
+    pairs = sorted(((jaro_winkler(u, v), i, j)
+                    for i, u in enumerate(ta) for j, v in enumerate(tb)), reverse=True)
+    used_a, used_b, total = set(), set(), 0.0
+    for score, i, j in pairs:
+        if i in used_a or j in used_b:
+            continue
+        used_a.add(i)
+        used_b.add(j)
+        total += score
+    return total / max(len(ta), len(tb))
 
 
 # Below this, two place names are confidently different (measured: London vs
@@ -414,30 +449,30 @@ def _compare(field: str, raw_in: str, raw_cand: str) -> tuple[str, float, str]:
         return UNKNOWN, 0.0, f"No value on the {missing}; not compared."
 
     if field in ("name", "alias"):
-        # Jaro-Winkler on the whole string, NOT Jaccard token overlap. Jaccard
-        # scored "jon ewyler" vs "jon awyler" at 0.3333, because one changed
-        # character loses a whole token -- identical to "jon smith". Character-
-        # level similarity reads that pair at 0.9370.
+        # Per-token Jaro-Winkler (see per_token_jaro_winkler): character-level
+        # similarity per token, paired regardless of word order. Jaccard scored
+        # "jon ewyler" vs "jon awyler" 0.3333; whole-string JW scored the
+        # surname-first "bin taven ocawa" 0.6467. This reads them 0.9444 / 0.9296.
         #
         # The listing supplies several variants (entity name, best name, full
         # name; or several AKAs) joined with commas. Matching ANY ONE of them is
         # a match, so score against the best variant rather than the whole join.
         variants = [v.strip() for v in raw_cand.split(",") if v.strip()] or [raw_cand]
-        best = max(variants, key=lambda v: jaro_winkler(raw_in, v))
-        score = jaro_winkler(raw_in, best)
-        whole = jaro_winkler(raw_in, raw_cand)
+        best = max(variants, key=lambda v: per_token_jaro_winkler(raw_in, v))
+        score = per_token_jaro_winkler(raw_in, best)
+        whole = per_token_jaro_winkler(raw_in, raw_cand)
         if whole > score:            # the join itself aligns better
             best, score = raw_cand, whole
         note_of = "" if best == raw_cand else f" (best variant: {best})"
         # NOTE the similarity is returned on every branch, mismatch included: the
         # gate sets the label, it does not zero the contribution.
         if score >= 1.0:
-            return "exact", 1.0, f"Jaro-Winkler 1.0000 - identical after folding.{note_of}"
+            return "exact", 1.0, f"Per-token Jaro-Winkler 1.0000 - identical tokens after folding.{note_of}"
         if score >= NAME_GATE:
             return "partial", score, (
-                f"Jaro-Winkler {score:.4f} >= {NAME_GATE:.2f} gate.{note_of}")
+                f"Per-token Jaro-Winkler {score:.4f} >= {NAME_GATE:.2f} gate.{note_of}")
         return "mismatch", score, (
-            f"Jaro-Winkler {score:.4f} < {NAME_GATE:.2f} gate; score still counted.{note_of}")
+            f"Per-token Jaro-Winkler {score:.4f} < {NAME_GATE:.2f} gate; score still counted.{note_of}")
 
     if field == "address":
         # Street address is reported for audit but carries no points, so token

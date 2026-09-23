@@ -141,10 +141,10 @@ def test_a_mixed_type_pair_drops_the_dob_from_the_arithmetic():
                xml_listing=("Entity Type: Individual  Listed Name: jon ewyler  "
                             "Country: canada  City: toronto  State: ontario  "
                             "DOB: 1990-06-15  "))
-    # name 0.9370 - 0.20 entity - 0.20 country - 0.02 state - 0.01 city, dob 0.00
+    # name 0.9444 - 0.20 entity - 0.20 country - 0.02 state - 0.01 city, dob 0.00
     assert _row(t, "dob").result == "mismatch"
     assert _row(t, "dob").score_contribution == 0.0
-    assert t.deterministic_score == pytest.approx(0.5070, abs=0.005)
+    assert t.deterministic_score == pytest.approx(0.5144, abs=0.005)
 
 
 def test_the_score_no_longer_reaches_below_zero():
@@ -156,8 +156,8 @@ def test_the_score_no_longer_reaches_below_zero():
                xml_listing=("Entity Type: Individual  Listed Name: jon ewyler  "
                             "Country: canada  City: toronto  State: ontario  "
                             "DOB: 1990-06-15  "))
-    # name 0.9370 + 0.00 entity - 0.20 country - 0.02 state - 0.01 city - 0.30 dob
-    assert t.deterministic_score == pytest.approx(0.4070, abs=0.005)
+    # name 0.9444 + 0.00 entity - 0.20 country - 0.02 state - 0.01 city - 0.30 dob
+    assert t.deterministic_score == pytest.approx(0.4144, abs=0.005)
     assert t.deterministic_score >= 0.0
 
 
