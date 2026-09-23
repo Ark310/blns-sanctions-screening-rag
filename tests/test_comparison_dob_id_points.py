@@ -118,7 +118,7 @@ def test_max_impact_tracks_the_new_magnitudes():
     """Coverage would misreport if its denominator did not follow the points."""
     assert _MAX_IMPACT["dob"] == pytest.approx(0.30)
     assert _MAX_IMPACT["id"] == pytest.approx(0.30)
-    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.03)
+    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.13)   # entity_type now 0.30
 
 
 def test_best_possible_score_is_now_one_point_five_three():
@@ -141,10 +141,10 @@ def test_a_mixed_type_pair_drops_the_dob_from_the_arithmetic():
                xml_listing=("Entity Type: Individual  Listed Name: jon ewyler  "
                             "Country: canada  City: toronto  State: ontario  "
                             "DOB: 1990-06-15  "))
-    # name 0.9444 - 0.20 entity - 0.20 country - 0.02 state - 0.01 city, dob 0.00
+    # name 0.9444 - 0.30 entity - 0.20 country - 0.02 state - 0.01 city, dob 0.00
     assert _row(t, "dob").result == "mismatch"
     assert _row(t, "dob").score_contribution == 0.0
-    assert t.deterministic_score == pytest.approx(0.5144, abs=0.005)
+    assert t.deterministic_score == pytest.approx(0.4144, abs=0.005)
 
 
 def test_the_score_no_longer_reaches_below_zero():

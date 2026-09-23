@@ -1,4 +1,9 @@
-"""Tests for per-token Jaro-Winkler (V2) on the name and alias rows.
+"""Tests for per-token Jaro-Winkler (V2).
+
+SUPERSEDED on the name and alias rows by ofac_name_similarity (see
+test_comparison_ofac_name.py). The function itself is still defined and its unit
+tests below still hold; the trace-level tests now pin the OFAC-style behaviour.
+
 
 Each token of the shorter name is paired greedily, one-to-one, with its best
 counterpart in the longer name; the matched similarities are summed and divided
@@ -70,7 +75,7 @@ def test_surname_first_listing_no_longer_depends_on_a_comma():
               for listed in ("bin taven ocawa", "BIN TAVEN, Ocawa", "Ocawa BIN TAVEN")}
     assert len({round(s, 4) for s in scores.values()}) == 1
     for s in scores.values():
-        assert s == pytest.approx(0.9296, abs=0.0005)
+        assert s == pytest.approx(0.9667, abs=0.0005)
         assert s >= MATCH_THRESHOLD
 
 
@@ -86,15 +91,18 @@ def test_reordered_name_is_exact():
     assert row.result == "exact"
 
 
-def test_person_does_not_match_their_own_company():
+def test_person_vs_own_company_now_scores_full_on_the_name():
+    """ACCEPTED CONSEQUENCE of plain OFAC-style (no guard): the composite counts
+    only screened tokens, so the listing's company words are ignored. The
+    entity-type penalty (-0.30) is what separates them."""
     row, _ = _name("rafiy farvi", "rafiy farvi trading llc")
-    assert row.score_contribution == pytest.approx(0.5, abs=0.0005)
-    assert row.result == "mismatch"
+    assert row.score_contribution == pytest.approx(1.0, abs=0.0005)
+    assert row.result == "exact"
 
 
-def test_method_is_labelled_per_token():
+def test_method_is_labelled_ofac():
     row, _ = _name("jon awyler", "jon ewyler")
-    assert row.method == "per_token_jaro_winkler"
+    assert row.method == "ofac_name_similarity"
 
 
 def test_alias_uses_the_same_rule():
@@ -104,4 +112,4 @@ def test_alias_uses_the_same_rule():
                             "AKA: Awyler Jon  "))
     alias = next(r for r in t.comparisons if r.field == "alias")
     assert alias.score_contribution == pytest.approx(1.0, abs=0.0005)
-    assert alias.method == "per_token_jaro_winkler"
+    assert alias.method == "ofac_name_similarity"

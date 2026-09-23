@@ -14,7 +14,7 @@ import pytest
 
 from app.comparison import (
     MATCH_THRESHOLD, NAME_EVAL_FLOOR, _DOB_POINTS, build_comparison_trace,
-    jaro_winkler, per_token_jaro_winkler,
+    jaro_winkler, ofac_name_similarity,
 )
 from app.pipeline import parse_case
 from models.adjudication import CaseInput, COMPARISON_FIELDS
@@ -65,7 +65,7 @@ def test_below_the_floor_no_other_field_is_evaluated():
 def test_below_the_floor_the_score_is_the_name_score_alone():
     t = _full("Jon Smith")
     assert t.deterministic_score == pytest.approx(
-        per_token_jaro_winkler("jon awyler", "Jon Smith"), abs=0.0005)
+        ofac_name_similarity("jon awyler", "Jon Smith"), abs=0.0005)
     assert t.deterministic_score < MATCH_THRESHOLD
 
 
@@ -73,7 +73,7 @@ def test_below_the_floor_agreeing_fields_cannot_rescue_the_case():
     """The defect this change fixes: city+state+country+DOB all agreeing used to
     add +0.23 on top of a name the system had already called a mismatch."""
     t = _full("Jon Smith")
-    assert t.deterministic_score == pytest.approx(0.5000, abs=0.0005)   # not 0.7300
+    assert t.deterministic_score == pytest.approx(0.6340, abs=0.0005)   # not 0.8640
 
 
 def test_at_the_floor_fields_are_evaluated():
@@ -105,7 +105,7 @@ def test_blocking_checks_report_unknown_when_evaluation_was_skipped():
 
 def test_coverage_reflects_that_only_the_name_was_assessed():
     t = _full("Jon Smith")
-    assert t.evidence_coverage == pytest.approx(1.00 / 2.03, abs=0.005)
+    assert t.evidence_coverage == pytest.approx(1.00 / 2.13, abs=0.005)
 
 
 # --- 2. the 0.80 match threshold --------------------------------------------

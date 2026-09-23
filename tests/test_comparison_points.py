@@ -15,7 +15,7 @@ import pytest
 
 from app.comparison import (
     MATCH_THRESHOLD, NAME_GATE, _MAX_IMPACT, _POINTS, _DOB_POINTS,
-    build_comparison_trace, jaro_winkler, parse_dob, per_token_jaro_winkler,
+    build_comparison_trace, jaro_winkler, parse_dob, ofac_name_similarity,
 )
 from app.pipeline import parse_case
 from models.adjudication import CaseInput, COMPARISON_FIELDS
@@ -64,7 +64,7 @@ def test_example_b_name_below_the_floor_is_not_rescued_by_its_fields():
     t = _example("Jon Smith")
     assert _row(t, "name").result == "mismatch"
     assert _check(t, "name_overlap").result == "fail"
-    assert t.deterministic_score == pytest.approx(0.5000, abs=0.0005)
+    assert t.deterministic_score == pytest.approx(0.6340, abs=0.0005)
     assert t.deterministic_score < MATCH_THRESHOLD
 
 
@@ -82,7 +82,7 @@ def test_example_c_strong_name_but_everything_else_conflicts():
     )
     # The DOB conflict is reported but scores 0.00: the screened party is declared
     # Corporate and the listing Individual, so the row cannot bear on identity.
-    assert t.deterministic_score == pytest.approx(0.5144, abs=0.0005)
+    assert t.deterministic_score == pytest.approx(0.4144, abs=0.0005)   # entity -0.30
     assert t.deterministic_score < MATCH_THRESHOLD
 
 
@@ -117,7 +117,7 @@ def test_gate_does_not_change_the_contribution():
     cliff at the gate -- only the label changes."""
     below = _row(_example("Jon Smith"), "name")
     assert below.score_contribution == pytest.approx(
-        per_token_jaro_winkler("jon awyler", "Jon Smith"), abs=0.0005)
+        ofac_name_similarity("jon awyler", "Jon Smith"), abs=0.0005)
 
 
 def test_absent_name_contributes_nothing():
@@ -167,10 +167,10 @@ def test_entity_type_is_a_scored_row():
     assert "entity_type" in COMPARISON_FIELDS
 
 
-def test_entity_type_conflict_subtracts_twenty():
+def test_entity_type_conflict_subtracts_thirty():
     t = _example("Jon Ewyler", xml_entity_type="Corporate")
     assert _row(t, "entity_type").result == "mismatch"
-    assert _row(t, "entity_type").score_contribution == pytest.approx(-0.20)
+    assert _row(t, "entity_type").score_contribution == pytest.approx(-0.30)
 
 
 def test_entity_type_match_scores_zero():
@@ -377,10 +377,10 @@ def test_match_threshold_and_gate_are_named_constants():
 
 
 def test_evidence_coverage_uses_the_max_impact_denominator():
-    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.03)
+    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.13)
     t = _example("Jon Ewyler")
     # name + entity_type + country + state + city checkable; dob + id are not.
-    expected = (1.00 + 0.20 + 0.20 + 0.02 + 0.01) / 2.03
+    expected = (1.00 + 0.30 + 0.20 + 0.02 + 0.01) / 2.13
     assert t.evidence_coverage == pytest.approx(expected, abs=0.005)
 
 

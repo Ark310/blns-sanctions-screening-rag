@@ -94,7 +94,7 @@ MATCH_THRESHOLD = 0.80
 # they contribute their Jaro-Winkler score directly (0.00..1.00), counted once.
 _POINTS = {
     # (match, mismatch)
-    "entity_type":     (0.00, -0.20),
+    "entity_type":     (0.00, -0.30),   # never adds; only a conflict counts
     "address.country": (0.05, -0.20),
     "address.state":   (0.02, -0.02),
     "address.city":    (0.01, -0.01),
@@ -125,7 +125,7 @@ _MAX_IMPACT = {
     "name": 1.00,
     "dob": 0.30,
     "id": 0.30,
-    "entity_type": 0.20,
+    "entity_type": 0.30,
     "address.country": 0.20,
     "address.state": 0.02,
     "address.city": 0.01,
@@ -151,7 +151,7 @@ _TOLERANT = {
 }
 
 _RULES = {
-    "name": ("name_similarity", "per_token_jaro_winkler"),
+    "name": ("name_similarity", "ofac_name_similarity"),
     "entity_type": ("entity_type_compare", "declared_or_inferred"),
     "dob": ("date_compare_full", "date_diff_days"),
     "address": ("token_set_similarity", "token_set_ratio"),
@@ -159,7 +159,7 @@ _RULES = {
     "address.state": ("exact_or_place_ambiguity", "exact_string"),
     "address.country": ("country_map", "alias_normalized_membership"),
     "id": ("id_exact", "numeric_clean_compare"),
-    "alias": ("name_similarity", "per_token_jaro_winkler"),
+    "alias": ("name_similarity", "ofac_name_similarity"),
     "other": ("not_applicable", "not_applicable"),
 }
 
@@ -290,6 +290,71 @@ def per_token_jaro_winkler(a: str | None, b: str | None) -> float:
         used_b.add(j)
         total += score
     return total / max(len(ta), len(tb))
+
+
+# Credit for two tokens that sound alike (equal Soundex codes) even where their
+# spelling differs -- "ban"/"bin" is 0.79 on characters. OFAC does not publish how
+# its Soundex check is weighted; 0.90 is the value measured and approved.
+PHONETIC_CREDIT = 0.90
+
+_SOUNDEX_CODES = {**dict.fromkeys("BFPV", "1"), **dict.fromkeys("CGJKQSXZ", "2"),
+                  **dict.fromkeys("DT", "3"), "L": "4", **dict.fromkeys("MN", "5"), "R": "6"}
+
+
+def soundex(word: str | None) -> str:
+    """American Soundex code, e.g. 'taven' and 'tavin' -> 'L350'. '' if no letters."""
+    w = "".join(ch for ch in _fold_diacritics(word or "").upper() if ch.isalpha())
+    if not w:
+        return ""
+    out, prev = w[0], _SOUNDEX_CODES.get(w[0], "")
+    for ch in w[1:]:
+        code = _SOUNDEX_CODES.get(ch, "")
+        if code and code != prev:
+            out += code
+        if ch not in "HW":
+            prev = code
+    return (out + "000")[:4]
+
+
+def _token_similarity(u: str, v: str) -> float:
+    s = jaro_winkler(u, v)
+    su = soundex(u)
+    if su and su == soundex(v):
+        s = max(s, PHONETIC_CREDIT)
+    return s
+
+
+def ofac_name_similarity(screened: str | None, listed: str | None) -> float:
+    """Name similarity modelled on OFAC Sanctions List Search (FAQ 249). 0..1.
+
+    OFAC scores a name two ways and "returns the higher of the two":
+      1. the whole string, with Jaro-Winkler;
+      2. split into parts, each part compared with Jaro-Winkler and Soundex,
+         giving "a score for each name part entered, and a composite score".
+    Here the SCREENED side is the name "entered": each screened token is paired
+    best-first, one-to-one, with a listed token, and the composite is divided by
+    the number of SCREENED tokens. Extra tokens on the listing -- a fuller form
+    of the name such as "bin tavin ucawa bin muhammad bin akav" -- therefore do
+    not count against a short screened name.
+
+    Known consequence, accepted by decision: company words on the listing are
+    ignored the same way, so "rafiy farvi" vs "rafiy farvi trading llc" scores
+    1.00. The entity-type penalty is what separates a person from their company.
+    """
+    whole = jaro_winkler(screened or "", listed or "")
+    ta, tb = sorted(canonical_tokens(screened)), sorted(canonical_tokens(listed))
+    if not ta or not tb:
+        return 0.0
+    pairs = sorted(((_token_similarity(u, v), i, j)
+                    for i, u in enumerate(ta) for j, v in enumerate(tb)), reverse=True)
+    used_a, used_b, total = set(), set(), 0.0
+    for score, i, j in pairs:
+        if i in used_a or j in used_b:
+            continue
+        used_a.add(i)
+        used_b.add(j)
+        total += score
+    return max(whole, total / len(ta))
 
 
 # Below this, two place names are confidently different (measured: London vs
@@ -449,30 +514,30 @@ def _compare(field: str, raw_in: str, raw_cand: str) -> tuple[str, float, str]:
         return UNKNOWN, 0.0, f"No value on the {missing}; not compared."
 
     if field in ("name", "alias"):
-        # Per-token Jaro-Winkler (see per_token_jaro_winkler): character-level
-        # similarity per token, paired regardless of word order. Jaccard scored
-        # "jon ewyler" vs "jon awyler" 0.3333; whole-string JW scored the
-        # surname-first "bin taven ocawa" 0.6467. This reads them 0.9444 / 0.9296.
+        # OFAC-style name similarity (see ofac_name_similarity): the higher of
+        # whole-string and per-part scoring, parts anchored on the SCREENED name,
+        # with a Soundex sounds-alike credit. Word order is irrelevant and a fuller
+        # listed form does not count against a short screened name.
         #
         # The listing supplies several variants (entity name, best name, full
         # name; or several AKAs) joined with commas. Matching ANY ONE of them is
         # a match, so score against the best variant rather than the whole join.
         variants = [v.strip() for v in raw_cand.split(",") if v.strip()] or [raw_cand]
-        best = max(variants, key=lambda v: per_token_jaro_winkler(raw_in, v))
-        score = per_token_jaro_winkler(raw_in, best)
-        whole = per_token_jaro_winkler(raw_in, raw_cand)
+        best = max(variants, key=lambda v: ofac_name_similarity(raw_in, v))
+        score = ofac_name_similarity(raw_in, best)
+        whole = ofac_name_similarity(raw_in, raw_cand)
         if whole > score:            # the join itself aligns better
             best, score = raw_cand, whole
         note_of = "" if best == raw_cand else f" (best variant: {best})"
         # NOTE the similarity is returned on every branch, mismatch included: the
         # gate sets the label, it does not zero the contribution.
         if score >= 1.0:
-            return "exact", 1.0, f"Per-token Jaro-Winkler 1.0000 - identical tokens after folding.{note_of}"
+            return "exact", 1.0, f"Name similarity 1.0000 - identical after folding.{note_of}"
         if score >= NAME_GATE:
             return "partial", score, (
-                f"Per-token Jaro-Winkler {score:.4f} >= {NAME_GATE:.2f} gate.{note_of}")
+                f"Name similarity {score:.4f} >= {NAME_GATE:.2f} gate.{note_of}")
         return "mismatch", score, (
-            f"Per-token Jaro-Winkler {score:.4f} < {NAME_GATE:.2f} gate; score still counted.{note_of}")
+            f"Name similarity {score:.4f} < {NAME_GATE:.2f} gate; score still counted.{note_of}")
 
     if field == "address":
         # Street address is reported for audit but carries no points, so token
