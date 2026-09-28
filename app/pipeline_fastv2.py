@@ -70,6 +70,10 @@ def explain_score(comparison) -> str:
             continue
         pts = (f"{r.score_contribution:.4f}" if r.field in ("name", "alias")
                else f"{r.score_contribution:+.2f}")
+        if r.field == "country_risk":
+            on_list = "on the high-risk list" if r.result == "exact" else "not on the high-risk list"
+            parts.append(f"{label}: {pts} ({r.input_value} {on_list})")
+            continue
         parts.append(f"{label}: {pts} {r.result} "
                      f"(screened: {r.input_value}; listing: {r.candidate_value})")
         if r.field not in ("name", "alias") and r.score_contribution < 0:
