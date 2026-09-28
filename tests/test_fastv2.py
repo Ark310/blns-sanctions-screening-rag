@@ -166,6 +166,7 @@ def test_below_threshold_clears_without_the_llm(history):
     assert res.match_quality.is_match is False and res.risk is None
     assert "0.7500 is below the 0.80" in res.rationale
     assert "Country: -0.25 mismatch" in res.rationale
+    assert "High-risk country: +0.00 (Canada not on the high-risk list)" in res.rationale
     assert "not sent to the LLM" in res.rationale
     assert any("LLM not called" in t for t in res.trace)
 
