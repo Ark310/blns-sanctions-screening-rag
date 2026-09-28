@@ -52,7 +52,10 @@ class CorpusStore:
         return UpsertSummary(upserted=len(records))
 
     def query(self, text, k, where=None) -> list[RetrievedCase]:
-        emb = self.embedder.embed([text])[0]
+        return self.query_embedding(self.embedder.embed([text])[0], k, where=where)
+
+    def query_embedding(self, emb, k, where=None) -> list[RetrievedCase]:
+        """Nearest cases to an already-computed embedding (used with a cache)."""
         res = self.collection.query(
             query_embeddings=[emb], n_results=k, where=where
         )

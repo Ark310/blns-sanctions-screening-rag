@@ -225,3 +225,14 @@ class FastAdjudicationResult(AdjudicationResult):
     (they would otherwise gain a "comparison_trace": null key).
     """
     comparison_trace: ComparisonTrace = Field(default_factory=ComparisonTrace)
+
+
+class FastV2AdjudicationResult(FastAdjudicationResult):
+    """Response type for /adjudicate/fastv2 only (/adjudicate/fast is unchanged).
+
+    llm_called  False when the deterministic score decided the case on its own.
+    gate        What decided it: "score_below_threshold" (auto-CLEAR),
+                "prior_confirmed_hit" (auto-REVIEW), or None when the LLM path ran.
+    """
+    llm_called: bool = True
+    gate: str | None = None

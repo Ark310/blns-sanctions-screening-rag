@@ -15,6 +15,7 @@ from ingest.parse import (
 from ingest.verdict import extract_verdict
 from models.schemas import CaseRecord, UpsertSummary
 from rag.embeddings import Embedder
+from rag.history import HistoryStore
 from rag.store import CorpusStore
 
 HEADERS = [
@@ -81,7 +82,7 @@ def row_to_record(row: dict, llm=None) -> CaseRecord:
     return CaseRecord(id=_parse_id(row.get("ID")), document=document, metadata=metadata)
 
 
-def ingest_file(path: str, store, llm=None) -> UpsertSummary:
+def ingest_file(path: str, store, llm=None, history=None) -> UpsertSummary:
     rows = load_rows(path)
     records = []
     for r in rows:
@@ -95,6 +96,15 @@ def ingest_file(path: str, store, llm=None) -> UpsertSummary:
         records.append(record)
     skipped = len(rows) - len(records)
     store_summary = store.upsert(records)
+    if history is not None:           # SQLite history for /adjudicate/fastv2
+        from rag.history import name_from_search_fields
+        names = {}
+        for r in rows:
+            case_id = _parse_id(r.get("ID"))
+            if case_id:
+                names[case_id] = name_from_search_fields(r.get("SEARCH_FIELDS"),
+                                                         r.get("SEARCH_FIELDS_VALUE"))
+        history.upsert(records, names=names)
     summary = UpsertSummary(upserted=store_summary.upserted, skipped=skipped)
     print(
         f"[ingest] {os.path.basename(path)}: {summary.upserted} upserted, "
@@ -118,6 +128,7 @@ def main():
     settings = get_settings()
     embedder = Embedder(settings.ollama_base_url, settings.embed_model)
     store = CorpusStore(settings.chroma_dir, settings.collection_name, embedder)
+    history = HistoryStore(settings.history_db)
     llm = None
     if args.use_llm:
         llm = LLMClient(
@@ -131,7 +142,7 @@ def main():
         return
     total = 0
     for f in files:
-        total += ingest_file(f, store, llm=llm).upserted
+        total += ingest_file(f, store, llm=llm, history=history).upserted
     print(f"[ingest] done. total upserted: {total}. corpus size: {store.stats()['count']}")
 
 

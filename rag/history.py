@@ -1,0 +1,217 @@
+"""SQLite adjudication history for /adjudicate/fastv2.
+
+Two jobs the vector store cannot do well:
+
+1. SAME-ENTITY LOOKUP over EVERY past case. The Chroma path only sees the top-k
+   nearest documents, so a prior confirmed hit ranked sixth was invisible to the
+   "never auto-clear a confirmed entity" gate. Here each past screened name is
+   indexed by its tokens and their Soundex codes; candidates sharing any key are
+   re-ranked with the engine's own OFAC-style name score, and a past case is the
+   same entity when that score is >= HISTORY_SAME_ENTITY (0.95). ~1 ms.
+
+2. EMBEDDING CACHE. The query embedding (~135 ms on bge-m3) is stored under a hash
+   of (model, text), so a party screened again reuses it.
+
+Chroma stays the source of "cases like this one" precedents for the LLM; this
+file never replaces it. Build once from Chroma with:
+    python -m rag.history --build
+after which ingest writes every new case to both stores.
+"""
+import argparse
+import hashlib
+import json
+import sqlite3
+import threading
+
+from app.comparison import canonical_tokens, ofac_name_similarity, screened_party_of, soundex
+from models.schemas import CaseRecord, RetrievedCase
+
+# OFAC name score at or above which a past case is the SAME entity. Deliberately
+# stricter than the 0.80 alert gate: measured on the 211 distinct past names, 0.80
+# linked 80 of them to someone else (David Bryce -> David John Blake), 0.90-0.95
+# still paired different people (Jamie Morton ~ Helen June Marr), and every link
+# at >= 0.95 was the same entity written differently (spacing, punctuation, a
+# middle name or initial).
+HISTORY_SAME_ENTITY = 0.95
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS cases (
+    id             TEXT PRIMARY KEY,
+    screened_party TEXT NOT NULL,
+    screened_name  TEXT NOT NULL,
+    verdict        TEXT NOT NULL,
+    document       TEXT NOT NULL,
+    metadata       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS name_keys (
+    key     TEXT NOT NULL,
+    case_id TEXT NOT NULL,
+    PRIMARY KEY (key, case_id)
+);
+CREATE INDEX IF NOT EXISTS name_keys_key ON name_keys (key);
+CREATE TABLE IF NOT EXISTS embed_cache (
+    text_hash TEXT PRIMARY KEY,
+    vector    TEXT NOT NULL
+);
+"""
+
+
+def name_keys(name: str) -> set[str]:
+    """Index keys for a name: each token, and each token's Soundex code."""
+    keys = set()
+    for token in canonical_tokens(name):
+        keys.add("t:" + token)
+        code = soundex(token)
+        if code:
+            keys.add("s:" + code)
+    return keys
+
+
+def name_from_search_fields(fields: str | None, values: str | None) -> str:
+    """The screened party's name from the labelled search fields.
+
+    First Name + Last Name layouts are joined ("MICHAEL", "GRAVES" -> "MICHAEL
+    GRAVES"); otherwise the first field labelled "... Name". "" when the labels
+    and values cannot be aligned.
+    """
+    labels = [f.strip().lower() for f in (fields or "").split(",")]
+    vals = [v.strip() for v in (values or "").split(",")]
+    if not labels or len(labels) != len(vals):
+        return ""
+    by = dict(zip(labels, vals))
+    first, last = by.get("first name", ""), by.get("last name", "")
+    if first or last:
+        return " ".join(v for v in (first, last) if v)
+    return next((v for lab, v in zip(labels, vals) if lab.endswith("name") and v), "")
+
+
+def _screened_name(document: str) -> str:
+    """Fallback when no labelled fields are known: the first segment of a stored
+    'Screened party: NAME, street, ...' string. Wrong for First/Last layouts
+    ('MICHAEL, GRAVES, ...' -> 'MICHAEL'), so labelled names are preferred."""
+    return screened_party_of(document).split(",")[0].strip()
+
+
+class HistoryStore:
+    def __init__(self, path: str):
+        self.path = path
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._db.executescript(_SCHEMA)
+        self._db.commit()
+
+    # ---- write --------------------------------------------------------------
+    def upsert(self, records: list[CaseRecord], names: dict[str, str] | None = None) -> int:
+        """Add or replace past cases. `names` maps case id -> screened name from the
+        labelled search fields (see name_from_search_fields); a case missing from
+        it falls back to the first segment of its document. Records without a
+        screened party are skipped."""
+        n = 0
+        names = names or {}
+        with self._lock:
+            for r in records:
+                party = screened_party_of(r.document)
+                name = names.get(r.id) or _screened_name(r.document)
+                if not name:
+                    continue
+                meta = r.metadata or {}
+                self._db.execute("DELETE FROM name_keys WHERE case_id = ?", (r.id,))
+                self._db.execute(
+                    "INSERT OR REPLACE INTO cases VALUES (?, ?, ?, ?, ?, ?)",
+                    (r.id, party, name, meta.get("verdict", ""), r.document,
+                     json.dumps(meta, ensure_ascii=False)))
+                self._db.executemany("INSERT OR IGNORE INTO name_keys VALUES (?, ?)",
+                                     [(k, r.id) for k in name_keys(name)])
+                n += 1
+            self._db.commit()
+        return n
+
+    # ---- read ---------------------------------------------------------------
+    def count(self) -> int:
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM cases").fetchone()[0]
+
+    def same_entity(self, screened_name: str,
+                    threshold: float = HISTORY_SAME_ENTITY) -> list[RetrievedCase]:
+        """Every past case whose screened party is this entity: OFAC name score
+        (anchored on the current screened name) >= threshold. Best first.
+        `distance` is 1 - name score, so the field keeps its 'lower is closer' sense."""
+        keys = name_keys(screened_name or "")
+        if not keys:
+            return []
+        marks = ",".join("?" * len(keys))
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT DISTINCT c.id, c.screened_name, c.document, c.metadata FROM cases c "
+                f"JOIN name_keys k ON k.case_id = c.id WHERE k.key IN ({marks})",
+                sorted(keys)).fetchall()
+        hits = []
+        for case_id, past_name, document, metadata in rows:
+            score = ofac_name_similarity(screened_name, past_name)
+            if score >= threshold:
+                hits.append((score, RetrievedCase(id=case_id, document=document,
+                                                  metadata=json.loads(metadata),
+                                                  distance=round(1.0 - score, 4))))
+        hits.sort(key=lambda h: (-h[0], h[1].id))
+        return [h[1] for h in hits]
+
+    # ---- embedding cache ----------------------------------------------------
+    def cached_embedding(self, text: str, embedder) -> list[float]:
+        key = hashlib.sha256(f"{embedder.model}\n{text}".encode("utf-8")).hexdigest()
+        with self._lock:
+            row = self._db.execute("SELECT vector FROM embed_cache WHERE text_hash = ?",
+                                   (key,)).fetchone()
+        if row:
+            return json.loads(row[0])
+        vector = embedder.embed([text])[0]
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO embed_cache VALUES (?, ?)",
+                             (key, json.dumps(vector)))
+            self._db.commit()
+        return vector
+
+
+def names_from_xlsx(paths: list[str]) -> dict[str, str]:
+    """Case id -> screened name, from the source exports' SEARCH_FIELDS labels."""
+    from ingest.ingest import _parse_id, load_rows
+    out: dict[str, str] = {}
+    for path in paths:
+        for row in load_rows(path):
+            case_id = _parse_id(row.get("ID"))
+            name = name_from_search_fields(row.get("SEARCH_FIELDS"), row.get("SEARCH_FIELDS_VALUE"))
+            if case_id and name:
+                out[case_id] = name
+    return out
+
+
+def build_from_chroma(history: HistoryStore, store, names: dict[str, str] | None = None) -> int:
+    """Copy every case in the Chroma collection into the history (idempotent)."""
+    got = store.collection.get(include=["documents", "metadatas"])
+    records = [CaseRecord(id=i, document=d or "", metadata=m or {})
+               for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])]
+    return history.upsert(records, names=names)
+
+
+def main():
+    from app.config import get_settings
+    from rag.store import CorpusStore
+
+    parser = argparse.ArgumentParser(description="SQLite adjudication history")
+    parser.add_argument("--build", action="store_true", help="copy every Chroma case into SQLite")
+    parser.add_argument("--source", default="data_inbox",
+                        help="source xlsx file or folder, for the labelled screened names")
+    args = parser.parse_args()
+    settings = get_settings()
+    history = HistoryStore(settings.history_db)
+    if args.build:
+        from ingest.ingest import _resolve_paths
+        store = CorpusStore(settings.chroma_dir, settings.collection_name, embedder=None)
+        names = names_from_xlsx(_resolve_paths(args.source))
+        n = build_from_chroma(history, store, names=names)
+        print(f"[history] copied {n} of {store.stats()['count']} Chroma cases; "
+              f"{sum(1 for i in names if i)} named from labelled search fields")
+    print(f"[history] {settings.history_db}: {history.count()} cases")
+
+
+if __name__ == "__main__":
+    main()
