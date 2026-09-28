@@ -236,3 +236,34 @@ class FastV2AdjudicationResult(FastAdjudicationResult):
     """
     llm_called: bool = True
     gate: str | None = None
+
+
+class V3Judgement(BaseModel):
+    """The single LLM call of /adjudicate/fastv3. The model answers two questions
+    only -- the risk rating and the outcome are decided in Python from the policy."""
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    same_entity: bool
+    same_situation_as: str | None = None     # id of a previously-cleared case, or null
+    confidence: float = Field(ge=0.0, le=1.0)
+    reason: str
+
+    @field_validator("same_situation_as", mode="before")
+    @classmethod
+    def _blank_is_none(cls, v):
+        return None if v in ("", "null", "none", "None") else v
+
+
+class FastV3AdjudicationResult(FastV2AdjudicationResult):
+    """Response type for /adjudicate/fastv3 only.
+
+    gate          What decided it: "exact_repeat_cleared", "exact_repeat_confirmed",
+                  "exact_repeat_mixed", "score_below_threshold", "prior_confirmed_hit",
+                  or "ai_policy" when the LLM was called.
+    risk_rating   High / Medium / Low from config/risk_sources.json.
+    risk_sources  Every source type that matched, with the words that triggered it.
+    rule_applied  The policy rule that produced the disposition.
+    """
+    risk_rating: str | None = None
+    risk_sources: list[str] = Field(default_factory=list)
+    rule_applied: str | None = None

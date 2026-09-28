@@ -7,11 +7,12 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Upload
 from app.deps import Deps, get_deps
 from app.pipeline import adjudicate
 from app.pipeline_fastv2 import adjudicate_fastv2
+from app.pipeline_fastv3 import adjudicate_fastv3
 from app.pipeline_merged import adjudicate_merged
 from ingest.ingest import load_rows, _parse_id
 from models.adjudication import (
-    AdjudicationResult, CaseInput, FastAdjudicationResult, FastV2AdjudicationResult, MatchQuality,
-    PrecedentRef,
+    AdjudicationResult, CaseInput, FastAdjudicationResult, FastV2AdjudicationResult,
+    FastV3AdjudicationResult, MatchQuality, PrecedentRef,
 )
 
 app = FastAPI(
@@ -56,6 +57,19 @@ def _adjudicate_fastv2_one(case, deps):
                                  settings=deps.settings)
     except Exception as e:
         return FastV2AdjudicationResult(
+            id=case.id, disposition="REVIEW", confidence=0.0,
+            match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
+            rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
+            trace=["error: adjudication raised"], llm_called=False, gate="error",
+        )
+
+
+def _adjudicate_fastv3_one(case, deps):
+    try:
+        return adjudicate_fastv3(case, llm=deps.llm, store=deps.store, history=deps.history,
+                                 settings=deps.settings)
+    except Exception as e:
+        return FastV3AdjudicationResult(
             id=case.id, disposition="REVIEW", confidence=0.0,
             match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
             rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
@@ -163,6 +177,26 @@ def adjudicate_fastv2_endpoint(body: CaseInput | list[CaseInput] = Body(openapi_
                                        "split into smaller requests")
         return [_adjudicate_fastv2_one(c, deps) for c in body]
     return adjudicate_fastv2(body, llm=deps.llm, store=deps.store, history=deps.history,
+                             settings=deps.settings)
+
+
+@app.post("/adjudicate/fastv3")
+def adjudicate_fastv3_endpoint(body: CaseInput | list[CaseInput] = Body(openapi_examples=ADJUDICATE_EXAMPLES),
+                               x_api_key: str | None = Header(default=None),
+                               deps: Deps = Depends(get_deps)):
+    """Python decides the facts and the risk (config/risk_sources.json); one short LLM
+    call judges identity and precedent; Python applies the policy. Exact repeats of a
+    past alert and cases scoring below 0.80 are answered without the LLM. Same request
+    shape as /adjudicate/fast; the response adds llm_called, gate, risk_rating,
+    risk_sources and rule_applied."""
+    _check_api_key(x_api_key, deps)
+    if isinstance(body, list):
+        if len(body) > MAX_BATCH:
+            raise HTTPException(status_code=413,
+                                detail=f"batch too large: {len(body)} cases > MAX_BATCH ({MAX_BATCH}); "
+                                       "split into smaller requests")
+        return [_adjudicate_fastv3_one(c, deps) for c in body]
+    return adjudicate_fastv3(body, llm=deps.llm, store=deps.store, history=deps.history,
                              settings=deps.settings)
 
 

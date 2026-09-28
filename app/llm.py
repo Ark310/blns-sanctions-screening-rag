@@ -27,7 +27,7 @@ class LLMClient:
         resp.raise_for_status()
         return resp.json()
 
-    def chat_text(self, system, user, fmt=None):
+    def chat_text(self, system, user, fmt=None, think=None):
         payload = {
             "model": self.model,
             "stream": False,
@@ -39,14 +39,16 @@ class LLMClient:
         }
         if fmt is not None:
             payload["format"] = fmt
+        if think is not None:          # None = Ollama's default (unchanged for /fast, /fastv2)
+            payload["think"] = think
         data = self._post("/api/chat", payload)
         return data["message"]["content"]
 
-    def chat_json(self, system, user, schema: type[BaseModel]):
+    def chat_json(self, system, user, schema: type[BaseModel], think=None):
         last_err = None
         user_aug = user
         for _ in range(self.max_retries + 1):
-            content = self.chat_text(system, user_aug, fmt="json")
+            content = self.chat_text(system, user_aug, fmt="json", think=think)
             try:
                 return schema.model_validate(json.loads(content))
             except (json.JSONDecodeError, ValidationError) as e:
