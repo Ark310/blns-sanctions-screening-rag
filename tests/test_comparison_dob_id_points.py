@@ -118,7 +118,7 @@ def test_max_impact_tracks_the_new_magnitudes():
     """Coverage would misreport if its denominator did not follow the points."""
     assert _MAX_IMPACT["dob"] == pytest.approx(0.30)
     assert _MAX_IMPACT["id"] == pytest.approx(0.30)
-    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.13)   # entity_type now 0.30
+    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.18)   # entity 0.30, country 0.25
 
 
 def test_best_possible_score_is_now_one_point_five_three():
@@ -141,23 +141,23 @@ def test_a_mixed_type_pair_drops_the_dob_from_the_arithmetic():
                xml_listing=("Entity Type: Individual  Listed Name: jon ewyler  "
                             "Country: canada  City: toronto  State: ontario  "
                             "DOB: 1990-06-15  "))
-    # name 0.9444 - 0.30 entity - 0.20 country - 0.02 state - 0.01 city, dob 0.00
+    # name 0.9444 - 0.30 entity - 0.25 country - 0.02 state - 0.01 city, dob 0.00
     assert _row(t, "dob").result == "mismatch"
     assert _row(t, "dob").score_contribution == 0.0
-    assert t.deterministic_score == pytest.approx(0.4144, abs=0.005)
+    assert t.deterministic_score == pytest.approx(0.3644, abs=0.005)
 
 
 def test_the_score_no_longer_reaches_below_zero():
     """With DOB withheld from mixed pairs, the deepest reachable total is a pair
-    of individuals at the 0.65 floor taking every other penalty: 0.65 - 0.53."""
+    of individuals at the 0.65 floor taking every other penalty: 0.65 - 0.58."""
     t = _trace(id="lowest", search_fields="Name, Country, City, State, DOB",
                search_fields_value="jon awyler | panama | lima | piura | 1970-01-01",
                xml_entity_type="Individual", xml_entity_name="jon ewyler",
                xml_listing=("Entity Type: Individual  Listed Name: jon ewyler  "
                             "Country: canada  City: toronto  State: ontario  "
                             "DOB: 1990-06-15  "))
-    # name 0.9444 + 0.00 entity - 0.20 country - 0.02 state - 0.01 city - 0.30 dob
-    assert t.deterministic_score == pytest.approx(0.4144, abs=0.005)
+    # name 0.9444 + 0.00 entity - 0.25 country - 0.02 state - 0.01 city - 0.30 dob
+    assert t.deterministic_score == pytest.approx(0.3644, abs=0.005)
     assert t.deterministic_score >= 0.0
 
 

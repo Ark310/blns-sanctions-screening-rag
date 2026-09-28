@@ -82,11 +82,12 @@ def adjudicate_merged(case, *, llm, store, settings) -> FastAdjudicationResult:
     # instructions alone are not enough: qwen3:8b reports every UNKNOWN row under
     # differing_fields, which turns "not verifiable" into "verified conflict".
     # level/is_match/rationale remain the model's judgement -- only the factual
-    # field lists are replaced.
+    # field lists are replaced. country_risk is left out of both: it says whether
+    # our country is high-risk, not whether the two parties agree.
     mq.agreeing_fields = [r.field for r in comparison.comparisons
-                          if r.result in ("exact", "partial")]
+                          if r.result in ("exact", "partial") and r.field != "country_risk"]
     mq.differing_fields = [r.field for r in comparison.comparisons
-                           if r.result == "mismatch"]
+                           if r.result == "mismatch" and r.field != "country_risk"]
     trace.append(f"match_quality: level={mq.level} is_match={mq.is_match}")
 
     if not mq.is_match:

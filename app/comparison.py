@@ -84,9 +84,11 @@ NAME_GATE = 0.80
 # Agreeing fields must not rescue a name this weak.
 NAME_EVAL_FLOOR = 0.65
 
-# deterministic_score at or above this is a match. Fields alone top out at +0.38,
-# so a weak name cannot be rescued by perfect geography; but a country conflict
-# (-0.20) can sink a name that cleared the gate.
+# deterministic_score at or above this is a match. Fields alone top out at +0.68
+# (country 0.05, high-risk country 0.15, state 0.02, city 0.01, DOB 0.15, ID 0.30),
+# so a name between the floor and the gate CAN reach it -- by decision, a name of
+# 0.65 from a high-risk country scores 0.80. A country conflict (-0.25) can sink a
+# name that cleared the gate: an identical name in a different country is 0.75.
 MATCH_THRESHOLD = 0.80
 
 # Points added on a match / subtracted on a mismatch. An `unknown` row scores 0:
@@ -95,7 +97,8 @@ MATCH_THRESHOLD = 0.80
 _POINTS = {
     # (match, mismatch)
     "entity_type":     (0.00, -0.30),   # never adds; only a conflict counts
-    "address.country": (0.05, -0.20),
+    "address.country": (0.05, -0.25),
+    "country_risk":    (0.15,  0.00),   # screened country on HIGH_RISK_COUNTRIES; never penalises
     "address.state":   (0.02, -0.02),
     "address.city":    (0.01, -0.01),
     "id":              (0.30,  0.00),   # an identifier conflict never penalises
@@ -120,13 +123,15 @@ _DOB_POINTS = {"exact": 0.15, "partial": -0.05, "mismatch": -0.30}
 # Largest absolute swing each field can produce, used only as the denominator for
 # evidence_coverage -- "how much of the possible evidence was actually checkable".
 # `address` (street) and `other` are reported for audit but never scored, so they
-# are absent here and from _POINTS.
+# are absent here and from _POINTS. `country_risk` is scored but deliberately
+# absent: a high-risk country is not evidence about identity, so it is not
+# coverage.
 _MAX_IMPACT = {
     "name": 1.00,
     "dob": 0.30,
     "id": 0.30,
     "entity_type": 0.30,
-    "address.country": 0.20,
+    "address.country": 0.25,
     "address.state": 0.02,
     "address.city": 0.01,
 }
@@ -158,6 +163,7 @@ _RULES = {
     "address.city": ("exact_or_place_ambiguity", "exact_string"),
     "address.state": ("exact_or_place_ambiguity", "exact_string"),
     "address.country": ("country_map", "alias_normalized_membership"),
+    "country_risk": ("high_risk_country_list", "normalized_list_membership"),
     "id": ("id_exact", "numeric_clean_compare"),
     "alias": ("name_similarity", "ofac_name_similarity"),
     "other": ("not_applicable", "not_applicable"),
@@ -165,7 +171,7 @@ _RULES = {
 
 
 # Country variants that mean the same place. Without this, "USA" vs "United
-# States" scored a -0.20 mismatch on a pure formatting difference -- tied for the
+# States" scored a country mismatch on a pure formatting difference -- tied for the
 # heaviest penalty in the table. ISO-2 and ISO-3 codes are included for the same
 # set. Extend by adding a row; the flat lookup below is rebuilt from it.
 _COUNTRY_GROUPS = (
@@ -181,6 +187,44 @@ _COUNTRY_GROUPS = (
     ("canada", ("ca", "can", "canada")),
 )
 _COUNTRY_CANON = {v: canon for canon, variants in _COUNTRY_GROUPS for v in variants}
+
+# High-risk third countries. A SCREENED (our side) country on this list adds the
+# country_risk points; any other country adds nothing. Each row is the list name
+# followed by accepted spellings of the same country. Names only -- no ISO codes,
+# which are ambiguous at two letters. Deliberately separate from _COUNTRY_GROUPS,
+# so the country match/mismatch comparison is unaffected. Not on the list:
+# South Korea, the Republic of the Congo, Sudan.
+_HIGH_RISK_GROUPS = (
+    ("Afghanistan", ()),
+    ("Algeria", ()),
+    ("Angola", ()),
+    ("Bolivia", ("Plurinational State of Bolivia", "Bolivia (Plurinational State of)")),
+    ("British Virgin Islands", ("BVI", "Virgin Islands (British)")),
+    ("Cameroon", ()),
+    ("Côte d’Ivoire", ("Cote d'Ivoire", "Cote dIvoire", "Ivory Coast")),
+    ("Democratic People's Republic of Korea (DPRK)",
+     ("Democratic People's Republic of Korea", "DPRK", "North Korea", "Korea DPR",
+      "Korea, Democratic People's Republic of")),
+    ("Democratic Republic of the Congo",
+     ("DRC", "DR Congo", "Congo (Kinshasa)", "Congo, Democratic Republic of the")),
+    ("Haiti", ()),
+    ("Iran", ("Islamic Republic of Iran", "Iran (Islamic Republic of)")),
+    ("Kenya", ()),
+    ("Laos", ("Lao PDR", "Lao People's Democratic Republic")),
+    ("Lebanon", ()),
+    ("Monaco", ()),
+    ("Myanmar", ("Burma",)),
+    ("Namibia", ()),
+    ("Nepal", ()),
+    ("Russian Federation", ("Russia",)),
+    ("South Sudan", ()),
+    ("Syria", ("Syrian Arab Republic",)),
+    ("Trinidad and Tobago", ()),
+    ("Vanuatu", ()),
+    ("Venezuela", ("Bolivarian Republic of Venezuela", "Venezuela (Bolivarian Republic of)")),
+    ("Vietnam", ("Viet Nam",)),
+    ("Yemen", ()),
+)
 
 # Date layouts accepted for DOB. Order matters: DD/MM/YYYY is tried before
 # MM/DD/YYYY, so an ambiguous "03/04/1980" reads as 3 April. An unambiguous
@@ -383,6 +427,22 @@ def canonical_country(value: str | None) -> str:
     return _COUNTRY_CANON.get(normed, normed)
 
 
+# Normalised spelling -> list name. Normalising both sides folds case, accents
+# and punctuation: "COTE D'IVOIRE", "Côte d’Ivoire" and "cote d ivoire" are one key.
+HIGH_RISK_COUNTRIES = {_norm_country(v): name
+                       for name, variants in _HIGH_RISK_GROUPS for v in (name, *variants)}
+
+
+def high_risk_country(value: str | None) -> str | None:
+    """The high-risk list name for a screened country, or None when it is not on
+    the list. A comma-joined value is on the list when any one country is."""
+    for part in [value or "", *(value or "").split(",")]:
+        hit = HIGH_RISK_COUNTRIES.get(_norm_country(part))
+        if hit:
+            return hit
+    return None
+
+
 def parse_dob(value: str | None) -> "datetime.date | None":
     """Parse a date of birth, or None when it cannot be read.
 
@@ -512,6 +572,15 @@ def _compare(field: str, raw_in: str, raw_cand: str) -> tuple[str, float, str]:
     if not raw_in or not raw_cand:
         missing = "both sides" if not raw_in and not raw_cand else ("screened side" if not raw_in else "listing side")
         return UNKNOWN, 0.0, f"No value on the {missing}; not compared."
+
+    if field == "country_risk":
+        # Reads the SCREENED country only; raw_cand is the list label. Not identity
+        # evidence, so a country off the list scores 0.00, never a penalty.
+        hit = high_risk_country(raw_in)
+        if hit:
+            return "exact", 1.0, f"Screened country {raw_in} is on the high-risk third country list ({hit})."
+        return "mismatch", 0.0, (f"Screened country {raw_in} is not on the high-risk third "
+                                 "country list; no points either way.")
 
     if field in ("name", "alias"):
         # OFAC-style name similarity (see ofac_name_similarity): the higher of
@@ -749,7 +818,7 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
     """Deterministic trace for one alert. Pure: same input -> same output.
 
         deterministic_score = max(name JW, best alias JW) + sum(field points)
-        range -0.53 .. +1.38            match threshold MATCH_THRESHOLD (0.70)
+        range -0.88 .. +1.68            match threshold MATCH_THRESHOLD (0.80)
     """
     aligned, misalignment = _align_search_fields(case)
     candidates = _candidates(parsed, case.xml_listing or "")
@@ -801,6 +870,11 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
             # Not drawn from the screened field map: the type is declared on the
             # request, stated in the listing, or inferred -- never a search field.
             raw_in, raw_cand, note = et_screened, et_listed, et_note
+        elif field == "country_risk":
+            # Our side's country against the high-risk list. No screened country
+            # leaves both sides empty, so the row is dropped rather than shown.
+            raw_in = aligned.get("address.country", "")
+            raw_cand, note = ("high-risk third country list" if raw_in else ""), ""
         else:
             raw_in, raw_cand, note = aligned.get(field, ""), candidates.get(field, ""), ""
         rows[field] = (
@@ -935,5 +1009,5 @@ def format_comparison_trace(trace: ComparisonTrace) -> str:
         f"Blocking checks:\n{checks}\n\n"
         f"Field comparisons:\n{rows}\n\n"
         f"Deterministic match score: {trace.deterministic_score:.4f} "
-        f"(range 0.00..+1.53; {MATCH_THRESHOLD:.2f} or higher reads as a match)"
+        f"(range 0.00..+1.68; {MATCH_THRESHOLD:.2f} or higher reads as a match)"
     )
