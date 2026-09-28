@@ -99,19 +99,25 @@ def test_corporate_forms_are_recognised_as_companies(name):
 
 
 def test_declared_entity_type_overrides_the_keyword_guess():
-    """When the caller states the entity type, do not guess from name tokens."""
+    """Only declared types are compared -- never a guess from name tokens. With the
+    listing silent the check cannot run; once it declares, the declared pair is used."""
     t = _trace(id="et1", xml_entity_type="Corporate", search_fields="Name",
                search_fields_value="Zeta Qux",           # no corporate keywords at all
                xml_entity_name="Zeta Qux Holdings")
+    assert _check(t, "entity_type_conflict").result == "unknown"
+    t = _trace(id="et1b", xml_entity_type="Corporate", search_fields="Name",
+               search_fields_value="Zeta Qux", xml_entity_name="Zeta Qux Holdings",
+               xml_listing="Entity Type: Company   Listed Name: Zeta Qux Holdings   ")
     assert _check(t, "entity_type_conflict").result == "pass"
 
 
 def test_declared_individual_still_conflicts_with_a_company():
     """Names must clear NAME_EVAL_FLOOR before any field is compared, so this
-    pairs identical names and lets the declared/inferred types disagree."""
+    pairs identical names and lets the two DECLARED types disagree."""
     t = _trace(id="et2", xml_entity_type="Individual", search_fields="Name",
                search_fields_value="Acme Holdings Ltd",
-               xml_entity_name="Acme Holdings Ltd")
+               xml_entity_name="Acme Holdings Ltd",
+               xml_listing="Entity Type: Company   Listed Name: Acme Holdings Ltd   ")
     assert _check(t, "entity_type_conflict").result == "fail"
 
 
@@ -403,10 +409,11 @@ def test_all_four_blocking_checks_present():
 
 
 def test_entity_type_conflict_not_triggered_by_dotted_suffix():
-    """Regression for the app/blocking.py S.A. bug: these are both companies."""
+    """Regression for the app/blocking.py S.A. bug: never a false conflict. Neither
+    side declares a type, so the check does not run at all."""
     t = _trace(id="b2", search_fields="Name", search_fields_value="Globex Imports SA",
                xml_entity_name="Globex Imports, S.A.")
-    assert _check(t, "entity_type_conflict").result == "pass"
+    assert _check(t, "entity_type_conflict").result == "unknown"
 
 
 @pytest.mark.parametrize("name", [
@@ -429,24 +436,36 @@ def test_no_entity_conflict_between_a_bank_and_its_subsidiary():
     t = _trace(id="bank1", search_fields="Name",
                search_fields_value="THE BANK OF PORT AURORA",
                xml_entity_name="The Bank of Port Aurora Trust Company")
-    assert _check(t, "entity_type_conflict").result == "pass"
+    assert _check(t, "entity_type_conflict").result == "unknown"   # nothing declared
 
 
 def test_person_still_conflicts_with_a_bank():
-    """'bank' must read as a company marker. Names are matched so the floor is
-    cleared and the declared-individual/inferred-company conflict can surface."""
+    """Names are matched so the floor is cleared. A declared individual against a
+    listing declared as a company is a conflict; with the listing silent it is not
+    (the name alone is not a declaration)."""
     t = _trace(id="bank2", xml_entity_type="Individual", search_fields="Name",
                search_fields_value="The Bank of Port Aurora",
-               xml_entity_name="The Bank of Port Aurora")
+               xml_entity_name="The Bank of Port Aurora",
+               xml_listing="Entity Type: Company   Listed Name: The Bank of Port Aurora   ")
     assert _check(t, "entity_type_conflict").result == "fail"
+    t = _trace(id="bank2b", xml_entity_type="Individual", search_fields="Name",
+               search_fields_value="The Bank of Port Aurora",
+               xml_entity_name="The Bank of Port Aurora")
+    assert _check(t, "entity_type_conflict").result == "unknown"
 
 
 def test_entity_type_conflict_detected_for_company_vs_person():
-    """Company inferred on the screened side, individual declared by the listing."""
-    t = _trace(id="b3", search_fields="Name", search_fields_value="Acme Holdings Ltd",
-               xml_entity_name="Acme Holdings Ltd",
+    """Company declared on the screened side, individual declared by the listing.
+    Without the screened declaration the word 'Ltd' is not enough: unknown."""
+    t = _trace(id="b3", xml_entity_type="Corporate", search_fields="Name",
+               search_fields_value="Acme Holdings Ltd", xml_entity_name="Acme Holdings Ltd",
                xml_listing="Entity Type: Individual   Listed Name: Acme Holdings Ltd   ")
     assert _check(t, "entity_type_conflict").result == "fail"
+    t = _trace(id="b3b", search_fields="Name", search_fields_value="Acme Holdings Ltd",
+               xml_entity_name="Acme Holdings Ltd",
+               xml_listing="Entity Type: Individual   Listed Name: Acme Holdings Ltd   ")
+    assert _check(t, "entity_type_conflict").result == "unknown"
+    assert _row(t, "entity_type").score_contribution == 0.0
 
 
 def test_country_overlap_passes_on_match():
@@ -476,11 +495,12 @@ def test_exact_match_on_the_only_comparable_field_scores_one():
 
 def test_evidence_coverage_reports_how_much_could_be_checked():
     """Coverage is the share of the maximum possible impact that was checkable --
-    the second half of the pair a reviewer needs. Here only name and entity type
-    could be compared; country, city, state, DOB and id could not."""
+    the second half of the pair a reviewer needs. Here only the name could be
+    compared: neither side declares a type, and there is no country, city, state,
+    DOB or id."""
     t = _trace(id="sc2", search_fields="Name", search_fields_value="Globex Imports SA",
                xml_entity_name="Globex Imports, S.A.")
-    checkable = _MAX_IMPACT["name"] + _MAX_IMPACT["entity_type"]
+    checkable = _MAX_IMPACT["name"]
     assert t.evidence_coverage == pytest.approx(checkable / sum(_MAX_IMPACT.values()),
                                                 abs=0.005)
 
@@ -549,15 +569,17 @@ def test_unset_or_unrecognised_entity_type_falls_back_to_inference():
 
 def test_declared_corporate_prevents_the_skyvale_false_conflict():
     """The reported failure: 'Skyvale AirlInes' carries no corporate keyword the
-    old marker list knew, so it read as an individual and the check failed."""
+    old marker list knew, so it read as an individual and the check failed. The
+    listing declares no type, so the check now cannot run -- and never fails."""
     t = _trace(id="lh", xml_entity_type="Corporate",
                search_fields="Name,Country,City",
                search_fields_value="Skyvale AirlInes | GERMANY | Cologne",
                xml_entity_name="Deutsche Skyvale Aktiengesellschaft",
                xml_best_name="Skyvale AG", xml_full_name="Skyvale AirlInes",
                xml_listing="Entity  Name: Deutsche Skyvale Aktiengesellschaft   City: Cologne   Country: Germany   ")
-    assert _check(t, "entity_type_conflict").result == "pass"
-    assert "declared" in _check(t, "entity_type_conflict").notes
+    assert _check(t, "entity_type_conflict").result == "unknown"
+    assert "screened: declared company" in _row(t, "entity_type").notes
+    assert "listing: not provided" in _row(t, "entity_type").notes
     assert _row(t, "name").result == "exact"
 
 
