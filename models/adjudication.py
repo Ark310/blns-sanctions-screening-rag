@@ -167,7 +167,7 @@ CompareResult = Literal["exact", "partial", "mismatch", "unknown"]
 # a stable table instead of a variable-length list.
 COMPARISON_FIELDS = (
     "name", "entity_type", "dob", "address", "address.city", "address.state",
-    "address.country", "id", "alias", "other",
+    "address.country", "country_risk", "id", "alias", "other",
 )
 
 

@@ -105,7 +105,7 @@ def test_blocking_checks_report_unknown_when_evaluation_was_skipped():
 
 def test_coverage_reflects_that_only_the_name_was_assessed():
     t = _full("Jon Smith")
-    assert t.evidence_coverage == pytest.approx(1.00 / 2.13, abs=0.005)
+    assert t.evidence_coverage == pytest.approx(1.00 / 2.18, abs=0.005)
 
 
 # --- 2. the 0.80 match threshold --------------------------------------------

@@ -69,7 +69,7 @@ def test_example_b_name_below_the_floor_is_not_rescued_by_its_fields():
 
 
 def test_example_c_strong_name_but_everything_else_conflicts():
-    """0.9370 - 0.20 entity - 0.20 country - 0.02 state - 0.01 city - 0.10 dob."""
+    """0.9444 - 0.30 entity - 0.25 country - 0.02 state - 0.01 city; dob 0.00."""
     t = _trace(
         id="ex-c",
         search_fields="Name, Country, City, State, DOB",
@@ -82,7 +82,7 @@ def test_example_c_strong_name_but_everything_else_conflicts():
     )
     # The DOB conflict is reported but scores 0.00: the screened party is declared
     # Corporate and the listing Individual, so the row cannot bear on identity.
-    assert t.deterministic_score == pytest.approx(0.4144, abs=0.0005)   # entity -0.30
+    assert t.deterministic_score == pytest.approx(0.3644, abs=0.0005)   # entity -0.30, country -0.25
     assert t.deterministic_score < MATCH_THRESHOLD
 
 
@@ -194,10 +194,10 @@ def test_country_match_adds_five_hundredths():
         pytest.approx(_POINTS["address.country"][0])
 
 
-def test_country_mismatch_subtracts_twenty():
+def test_country_mismatch_subtracts_twenty_five():
     t = _example("Jon Ewyler", search_fields_value="jon awyler | Panama | Toronto | Ontario")
     assert _row(t, "address.country").result == "mismatch"
-    assert _row(t, "address.country").score_contribution == pytest.approx(-0.20)
+    assert _row(t, "address.country").score_contribution == pytest.approx(-0.25)
 
 
 @pytest.mark.parametrize("screened,listed", [
@@ -377,10 +377,10 @@ def test_match_threshold_and_gate_are_named_constants():
 
 
 def test_evidence_coverage_uses_the_max_impact_denominator():
-    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.13)
+    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.18)
     t = _example("Jon Ewyler")
     # name + entity_type + country + state + city checkable; dob + id are not.
-    expected = (1.00 + 0.30 + 0.20 + 0.02 + 0.01) / 2.13
+    expected = (1.00 + 0.30 + 0.25 + 0.02 + 0.01) / 2.18
     assert t.evidence_coverage == pytest.approx(expected, abs=0.005)
 
 

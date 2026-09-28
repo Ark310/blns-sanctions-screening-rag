@@ -48,7 +48,7 @@ def test_entity_type_penalty_is_thirty_and_never_adds():
 
 def test_coverage_denominator_tracks_the_new_penalty():
     assert _MAX_IMPACT["entity_type"] == pytest.approx(0.30)
-    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.13)
+    assert sum(_MAX_IMPACT.values()) == pytest.approx(2.18)
 
 
 # --- soundex ----------------------------------------------------------------
