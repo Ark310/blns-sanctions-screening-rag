@@ -1,6 +1,6 @@
-"""SQLite adjudication history for /adjudicate/fastv2.
+"""SQLite adjudication history for /adjudicate/fastv2 and /adjudicate/fastv3.
 
-Two jobs the vector store cannot do well:
+Jobs the vector store cannot do well:
 
 1. SAME-ENTITY LOOKUP over EVERY past case. The Chroma path only sees the top-k
    nearest documents, so a prior confirmed hit ranked sixth was invisible to the
@@ -12,6 +12,12 @@ Two jobs the vector store cannot do well:
 2. EMBEDDING CACHE. The query embedding (~135 ms on bge-m3) is stored under a hash
    of (model, text), so a party screened again reuses it.
 
+3. EXACT-REPEAT LOOKUP (fastv3). Each past alert's whole payload -- search field
+   labels and values, the listing's entity/best/full names and the full listing
+   text including notes -- is stored as a fingerprint (spacing and case ignored;
+   vendor scores and the alert id left out). An identical new alert finds every
+   earlier decision on it in one indexed read.
+
 Chroma stays the source of "cases like this one" precedents for the LLM; this
 file never replaces it. Build once from Chroma with:
     python -m rag.history --build
@@ -20,6 +26,7 @@ after which ingest writes every new case to both stores.
 import argparse
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 
@@ -49,11 +56,36 @@ CREATE TABLE IF NOT EXISTS name_keys (
     PRIMARY KEY (key, case_id)
 );
 CREATE INDEX IF NOT EXISTS name_keys_key ON name_keys (key);
+CREATE TABLE IF NOT EXISTS payloads (
+    case_id     TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS payloads_fp ON payloads (fingerprint);
 CREATE TABLE IF NOT EXISTS embed_cache (
     text_hash TEXT PRIMARY KEY,
     vector    TEXT NOT NULL
 );
 """
+
+
+def payload_fingerprint(search_fields, search_fields_value, entity_name, best_name,
+                        full_name, listing) -> str:
+    """Hash of an alert's whole payload: spacing and case ignored, every other
+    character significant. Vendor scores and the alert id are not part of it."""
+    parts = [re.sub(r"\s+", " ", str(v or "")).strip().lower()
+             for v in (search_fields, search_fields_value, entity_name, best_name, full_name, listing)]
+    return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
+
+
+def fingerprint_of_case(case) -> str:
+    return payload_fingerprint(case.search_fields, case.search_fields_value, case.xml_entity_name,
+                               case.xml_best_name, case.xml_full_name, case.xml_listing)
+
+
+def fingerprint_of_row(row: dict) -> str:
+    return payload_fingerprint(row.get("SEARCH_FIELDS"), row.get("SEARCH_FIELDS_VALUE"),
+                               row.get("XML_ENTITY_NAME"), row.get("XML_BEST_NAME"),
+                               row.get("XML_FULL_NAME"), row.get("XML_LISTING"))
 
 
 def name_keys(name: str) -> set[str]:
@@ -101,13 +133,16 @@ class HistoryStore:
         self._db.commit()
 
     # ---- write --------------------------------------------------------------
-    def upsert(self, records: list[CaseRecord], names: dict[str, str] | None = None) -> int:
+    def upsert(self, records: list[CaseRecord], names: dict[str, str] | None = None,
+               fingerprints: dict[str, str] | None = None) -> int:
         """Add or replace past cases. `names` maps case id -> screened name from the
         labelled search fields (see name_from_search_fields); a case missing from
-        it falls back to the first segment of its document. Records without a
+        it falls back to the first segment of its document. `fingerprints` maps
+        case id -> payload fingerprint (see payload_fingerprint). Records without a
         screened party are skipped."""
         n = 0
         names = names or {}
+        fingerprints = fingerprints or {}
         with self._lock:
             for r in records:
                 party = screened_party_of(r.document)
@@ -122,6 +157,9 @@ class HistoryStore:
                      json.dumps(meta, ensure_ascii=False)))
                 self._db.executemany("INSERT OR IGNORE INTO name_keys VALUES (?, ?)",
                                      [(k, r.id) for k in name_keys(name)])
+                if fingerprints.get(r.id):
+                    self._db.execute("INSERT OR REPLACE INTO payloads VALUES (?, ?)",
+                                     (r.id, fingerprints[r.id]))
                 n += 1
             self._db.commit()
         return n
@@ -155,6 +193,14 @@ class HistoryStore:
         hits.sort(key=lambda h: (-h[0], h[1].id))
         return [h[1] for h in hits]
 
+    def repeats(self, fingerprint: str) -> list[RetrievedCase]:
+        """Every past alert with this exact payload fingerprint (distance 0.0)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT c.id, c.document, c.metadata FROM payloads p JOIN cases c ON c.id = p.case_id "
+                "WHERE p.fingerprint = ? ORDER BY c.id", (fingerprint,)).fetchall()
+        return [RetrievedCase(id=i, document=d, metadata=json.loads(m), distance=0.0) for i, d, m in rows]
+
     # ---- embedding cache ----------------------------------------------------
     def cached_embedding(self, text: str, embedder) -> list[float]:
         key = hashlib.sha256(f"{embedder.model}\n{text}".encode("utf-8")).hexdigest()
@@ -171,25 +217,31 @@ class HistoryStore:
         return vector
 
 
-def names_from_xlsx(paths: list[str]) -> dict[str, str]:
-    """Case id -> screened name, from the source exports' SEARCH_FIELDS labels."""
+def labels_from_xlsx(paths: list[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """(case id -> screened name, case id -> payload fingerprint) from the source
+    exports: names from the SEARCH_FIELDS labels, fingerprints from the whole row."""
     from ingest.ingest import _parse_id, load_rows
-    out: dict[str, str] = {}
+    names: dict[str, str] = {}
+    prints: dict[str, str] = {}
     for path in paths:
         for row in load_rows(path):
             case_id = _parse_id(row.get("ID"))
+            if not case_id:
+                continue
             name = name_from_search_fields(row.get("SEARCH_FIELDS"), row.get("SEARCH_FIELDS_VALUE"))
-            if case_id and name:
-                out[case_id] = name
-    return out
+            if name:
+                names[case_id] = name
+            prints[case_id] = fingerprint_of_row(row)
+    return names, prints
 
 
-def build_from_chroma(history: HistoryStore, store, names: dict[str, str] | None = None) -> int:
+def build_from_chroma(history: HistoryStore, store, names: dict[str, str] | None = None,
+                      fingerprints: dict[str, str] | None = None) -> int:
     """Copy every case in the Chroma collection into the history (idempotent)."""
     got = store.collection.get(include=["documents", "metadatas"])
     records = [CaseRecord(id=i, document=d or "", metadata=m or {})
                for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])]
-    return history.upsert(records, names=names)
+    return history.upsert(records, names=names, fingerprints=fingerprints)
 
 
 def main():
@@ -206,10 +258,10 @@ def main():
     if args.build:
         from ingest.ingest import _resolve_paths
         store = CorpusStore(settings.chroma_dir, settings.collection_name, embedder=None)
-        names = names_from_xlsx(_resolve_paths(args.source))
-        n = build_from_chroma(history, store, names=names)
+        names, prints = labels_from_xlsx(_resolve_paths(args.source))
+        n = build_from_chroma(history, store, names=names, fingerprints=prints)
         print(f"[history] copied {n} of {store.stats()['count']} Chroma cases; "
-              f"{sum(1 for i in names if i)} named from labelled search fields")
+              f"{len(names)} named from labelled search fields, {len(prints)} payload fingerprints")
     print(f"[history] {settings.history_db}: {history.count()} cases")
 
 
