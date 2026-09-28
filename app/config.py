@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     embed_model: str = "bge-m3"
     chroma_dir: str = "storage/chroma"
     collection_name: str = "blns_history"
+    history_db: str = "storage/history.db"      # SQLite history for /adjudicate/fastv2
     top_k: int = 5
     llm_temperature: float = 0.0
     llm_max_retries: int = 2

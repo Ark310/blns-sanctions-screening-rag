@@ -6,10 +6,12 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Upload
 
 from app.deps import Deps, get_deps
 from app.pipeline import adjudicate
+from app.pipeline_fastv2 import adjudicate_fastv2
 from app.pipeline_merged import adjudicate_merged
 from ingest.ingest import load_rows, _parse_id
 from models.adjudication import (
-    AdjudicationResult, CaseInput, FastAdjudicationResult, MatchQuality, PrecedentRef,
+    AdjudicationResult, CaseInput, FastAdjudicationResult, FastV2AdjudicationResult, MatchQuality,
+    PrecedentRef,
 )
 
 app = FastAPI(
@@ -45,6 +47,19 @@ def _adjudicate_fast_one(case, deps):
             match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
             rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
             trace=["error: adjudication raised"],
+        )
+
+
+def _adjudicate_fastv2_one(case, deps):
+    try:
+        return adjudicate_fastv2(case, llm=deps.llm, store=deps.store, history=deps.history,
+                                 settings=deps.settings)
+    except Exception as e:
+        return FastV2AdjudicationResult(
+            id=case.id, disposition="REVIEW", confidence=0.0,
+            match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
+            rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
+            trace=["error: adjudication raised"], llm_called=False, gate="error",
         )
 
 
@@ -130,6 +145,25 @@ def adjudicate_fast_endpoint(body: CaseInput | list[CaseInput] = Body(openapi_ex
                                        "split into smaller requests")
         return [_adjudicate_fast_one(c, deps) for c in body]
     return adjudicate_merged(body, llm=deps.llm, store=deps.store, settings=deps.settings)
+
+
+@app.post("/adjudicate/fastv2")
+def adjudicate_fastv2_endpoint(body: CaseInput | list[CaseInput] = Body(openapi_examples=ADJUDICATE_EXAMPLES),
+                               x_api_key: str | None = Header(default=None),
+                               deps: Deps = Depends(get_deps)):
+    """/adjudicate/fast with a deterministic gate: a case whose Python score is below
+    0.80 is answered without the LLM (CLEAR, or REVIEW when the same entity was
+    previously confirmed), with a written reason. History from SQLite. Same request
+    shape as /adjudicate/fast; the response adds llm_called and gate."""
+    _check_api_key(x_api_key, deps)
+    if isinstance(body, list):
+        if len(body) > MAX_BATCH:
+            raise HTTPException(status_code=413,
+                                detail=f"batch too large: {len(body)} cases > MAX_BATCH ({MAX_BATCH}); "
+                                       "split into smaller requests")
+        return [_adjudicate_fastv2_one(c, deps) for c in body]
+    return adjudicate_fastv2(body, llm=deps.llm, store=deps.store, history=deps.history,
+                             settings=deps.settings)
 
 
 def _to_float(v):

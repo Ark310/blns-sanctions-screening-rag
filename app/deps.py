@@ -7,6 +7,7 @@ from fastapi import Header, HTTPException
 from app.config import Settings, get_settings
 from app.llm import LLMClient
 from rag.embeddings import Embedder
+from rag.history import HistoryStore
 from rag.store import CorpusStore
 
 
@@ -15,6 +16,7 @@ class Deps:
     settings: Settings
     llm: LLMClient
     store: CorpusStore
+    history: HistoryStore | None = None     # used by /adjudicate/fastv2 only
 
 
 def build_deps(settings: Settings) -> Deps:
@@ -24,7 +26,8 @@ def build_deps(settings: Settings) -> Deps:
         settings.ollama_base_url, settings.llm_model,
         temperature=settings.llm_temperature, max_retries=settings.llm_max_retries,
     )
-    return Deps(settings=settings, llm=llm, store=store)
+    return Deps(settings=settings, llm=llm, store=store,
+                history=HistoryStore(settings.history_db))
 
 
 @lru_cache
