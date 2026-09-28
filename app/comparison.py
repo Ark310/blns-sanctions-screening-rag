@@ -157,7 +157,7 @@ _TOLERANT = {
 
 _RULES = {
     "name": ("name_similarity", "ofac_name_similarity"),
-    "entity_type": ("entity_type_compare", "declared_or_inferred"),
+    "entity_type": ("entity_type_compare", "declared_only"),
     "dob": ("date_compare_full", "date_diff_days"),
     "address": ("token_set_similarity", "token_set_ratio"),
     "address.city": ("exact_or_place_ambiguity", "exact_string"),
@@ -462,6 +462,8 @@ def parse_dob(value: str | None) -> "datetime.date | None":
 
 
 def _looks_company(text: str | None) -> bool:
+    """Company-word test on a name. NOT used to decide entity type -- scoring uses
+    declared types only (see _entity_type_labels)."""
     return bool(canonical_tokens(text) & _COMPANY_MARKERS)
 
 
@@ -788,30 +790,29 @@ def _type_label(value: bool | None) -> str:
     return "" if value is None else ("company" if value else "individual")
 
 
-def _entity_type_labels(case: CaseInput, screened_name: str,
-                        listed_name: str) -> tuple[str, str, str, bool]:
+def _entity_type_labels(case: CaseInput) -> tuple[str, str, str, bool]:
     """(screened label, listed label, source note, both declared individual).
 
-    A type declared by the caller (xml_entity_type) or stated in the listing
-    ("Entity Type: ...") is AUTHORITATIVE. Guessing from name keywords is only the
-    fallback -- it read "Skyvale Airlines" as an individual and raised a false
-    conflict the model then cited as grounds to clear.
+    Only a DECLARED type is used: the caller's xml_entity_type, or the listing's
+    "Entity Type: ...". A side that declares nothing is "" -- not provided -- so
+    the entity row is UNKNOWN and scores 0.00. The type is never guessed from name
+    keywords: the guess read "Silverbrookhamilton" (no company word) as an
+    individual and charged a -0.30 conflict against a declared corporate listing.
 
-    The fourth value gates the DOB positives, and deliberately requires the type
-    to have been DECLARED on both sides. The keyword fallback returns "individual"
-    for any name without a company marker, which is an inference, not a
-    confirmation -- and an unverified type must never earn credit.
+    The fourth value gates DOB scoring, which requires both sides declared
+    individual.
     """
     declared_screened = declared_entity_type(case.xml_entity_type)
     declared_listed = _listed_entity_type(case.xml_listing or "")
-    screened = declared_screened if declared_screened is not None else (
-        _looks_company(screened_name) if screened_name else None)
-    listed = declared_listed if declared_listed is not None else (
-        _looks_company(listed_name) if listed_name else None)
-    stated = declared_screened is not None or declared_listed is not None
-    source = "Entity type declared." if stated else "Entity type inferred from the name."
+
+    def _side(value: bool | None) -> str:
+        return "not provided" if value is None else f"declared {_type_label(value)}"
+
+    source = (f"Entity type -- screened: {_side(declared_screened)}; "
+              f"listing: {_side(declared_listed)}.")
     both_declared_individual = declared_screened is False and declared_listed is False
-    return _type_label(screened), _type_label(listed), source, both_declared_individual
+    return (_type_label(declared_screened), _type_label(declared_listed), source,
+            both_declared_individual)
 
 
 def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTrace:
@@ -826,13 +827,11 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
     # Without usable per-field alignment the whole screened blob is all we have;
     # use it for the name row so a name comparison is still possible.
     screened_name = aligned.get("name") or (parsed.search.get("raw", "") if not aligned else "")
-    listed_name = candidates.get("name", "")
 
     # A date of birth only bears on identity between two people. Anything less
-    # than two DECLARED individuals -- an entity on either side, or a type that was
-    # merely inferred from the name -- means the DOB row scores 0.00 either way.
-    et_screened, et_listed, et_note, both_individuals = _entity_type_labels(
-        case, screened_name, listed_name)
+    # than two DECLARED individuals -- an entity on either side, or a type not
+    # provided -- means the DOB row scores 0.00 either way.
+    et_screened, et_listed, et_note, both_individuals = _entity_type_labels(case)
 
     rows: dict[str, ComparisonRow] = {}
 
