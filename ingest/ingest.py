@@ -97,15 +97,16 @@ def ingest_file(path: str, store, llm=None, history=None) -> UpsertSummary:
     skipped = len(rows) - len(records)
     store_summary = store.upsert(records)
     if history is not None:           # SQLite history for /adjudicate/fastv2
-        from rag.history import fingerprint_of_row, name_from_search_fields
-        names, prints = {}, {}
+        from rag.history import alert_of_row, fingerprint_of_row, name_from_search_fields
+        names, prints, alerts = {}, {}, {}
         for r in rows:
             case_id = _parse_id(r.get("ID"))
             if case_id:
                 names[case_id] = name_from_search_fields(r.get("SEARCH_FIELDS"),
                                                          r.get("SEARCH_FIELDS_VALUE"))
                 prints[case_id] = fingerprint_of_row(r)
-        history.upsert(records, names=names, fingerprints=prints)
+                alerts[case_id] = alert_of_row(r)
+        history.upsert(records, names=names, fingerprints=prints, alerts=alerts)
     summary = UpsertSummary(upserted=store_summary.upserted, skipped=skipped)
     print(
         f"[ingest] {os.path.basename(path)}: {summary.upserted} upserted, "

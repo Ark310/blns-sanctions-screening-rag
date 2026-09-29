@@ -267,3 +267,33 @@ class FastV3AdjudicationResult(FastV2AdjudicationResult):
     risk_rating: str | None = None
     risk_sources: list[str] = Field(default_factory=list)
     rule_applied: str | None = None
+
+
+class V4Judgement(BaseModel):
+    """The single LLM call of /adjudicate/fastv4 on the precedent path: which past
+    analyst decision fits this alert, and does the analyst's reason still hold."""
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    closest_case: str | None = None
+    reason_applies: bool | None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+    evidence: str
+
+    @field_validator("closest_case", mode="before")
+    @classmethod
+    def _blank_is_none(cls, v):
+        return None if v in ("", "null", "none", "None") else v
+
+
+class FastV4AdjudicationResult(FastV3AdjudicationResult):
+    """Response type for /adjudicate/fastv4 only.
+
+    precedent_evidence     The past decision the outcome rests on: case id, verdict,
+                           how it relates (same listing / same customer), date, the
+                           analyst's words, the THEN vs NOW field table, whether the
+                           reason still applies and the AI's evidence. None when no
+                           precedent existed (the v3 path answered).
+    precedents_considered  Every past alert that was shown to the AI.
+    """
+    precedent_evidence: dict | None = None
+    precedents_considered: list[str] = Field(default_factory=list)
