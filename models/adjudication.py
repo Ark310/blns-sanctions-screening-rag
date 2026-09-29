@@ -327,3 +327,7 @@ class FastV41AdjudicationResult(FastV4AdjudicationResult):
     """
     basis: str | None = None
     evidence_ours: bool | None = None
+
+
+class FastV42AdjudicationResult(FastV41AdjudicationResult):
+    """Response type for /adjudicate/fastv4.2 only (same fields as fastv4.1)."""
