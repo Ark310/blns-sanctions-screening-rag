@@ -297,3 +297,33 @@ class FastV4AdjudicationResult(FastV3AdjudicationResult):
     """
     precedent_evidence: dict | None = None
     precedents_considered: list[str] = Field(default_factory=list)
+
+
+class V41Judgement(BaseModel):
+    """The single LLM call of /adjudicate/fastv4.1 - the question is flipped: is
+    there positive evidence this alert is OUR customer?"""
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    evidence_ours: bool
+    closest_case: str | None = None
+    reason_applies: bool | None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+    evidence: str
+
+    @field_validator("closest_case", mode="before")
+    @classmethod
+    def _blank_is_none(cls, v):
+        return None if v in ("", "null", "none", "None") else v
+
+
+class FastV41AdjudicationResult(FastV4AdjudicationResult):
+    """Response type for /adjudicate/fastv4.1 only.
+
+    basis          "direct" (past alerts on the same listing / for the same
+                   customer), "pattern" (similar past decisions on other customers),
+                   or None when the fastv3 path answered.
+    evidence_ours  The AI's answer to "is there positive evidence this is our
+                   customer?" (None when it was not asked).
+    """
+    basis: str | None = None
+    evidence_ours: bool | None = None
