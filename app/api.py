@@ -12,12 +12,13 @@ from app.pipeline_fastv4 import adjudicate_fastv4
 from app.pipeline_fastv4_1 import adjudicate_fastv4_1
 from app.pipeline_fastv4_2 import adjudicate_fastv4_2
 from app.pipeline_fastv4_3 import adjudicate_fastv4_3
+from app.pipeline_fastv4_4 import adjudicate_fastv4_4
 from app.pipeline_merged import adjudicate_merged
 from ingest.ingest import load_rows, _parse_id
 from models.adjudication import (
     AdjudicationResult, CaseInput, FastAdjudicationResult, FastV2AdjudicationResult,
     FastV3AdjudicationResult, FastV4AdjudicationResult, FastV41AdjudicationResult, FastV42AdjudicationResult,
-    FastV43AdjudicationResult, MatchQuality, PrecedentRef,
+    FastV43AdjudicationResult, FastV44AdjudicationResult, MatchQuality, PrecedentRef,
 )
 
 app = FastAPI(
@@ -127,6 +128,19 @@ def _adjudicate_fastv4_3_one(case, deps):
                                    settings=deps.settings)
     except Exception as e:
         return FastV43AdjudicationResult(
+            id=case.id, disposition="REVIEW", confidence=0.0,
+            match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
+            rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
+            trace=["error: adjudication raised"], llm_called=False, gate="error",
+        )
+
+
+def _adjudicate_fastv4_4_one(case, deps):
+    try:
+        return adjudicate_fastv4_4(case, llm=deps.llm, store=deps.store, history=deps.history,
+                                   settings=deps.settings)
+    except Exception as e:
+        return FastV44AdjudicationResult(
             id=case.id, disposition="REVIEW", confidence=0.0,
             match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
             rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
@@ -331,6 +345,23 @@ def adjudicate_fastv4_3_endpoint(body: CaseInput | list[CaseInput] = Body(openap
                                        "split into smaller requests")
         return [_adjudicate_fastv4_3_one(c, deps) for c in body]
     return adjudicate_fastv4_3(body, llm=deps.llm, store=deps.store, history=deps.history,
+                               settings=deps.settings)
+
+
+@app.post("/adjudicate/fastv4.4")
+def adjudicate_fastv4_4_endpoint(body: CaseInput | list[CaseInput] = Body(openapi_examples=ADJUDICATE_EXAMPLES),
+                                 x_api_key: str | None = Header(default=None),
+                                 deps: Deps = Depends(get_deps)):
+    """fastv4.3 with step 5 widened: a past whitelisted alert is similar when the screened
+    name OR the matched listed name is similar (>= 0.80); up to 10 are shown to the AI."""
+    _check_api_key(x_api_key, deps)
+    if isinstance(body, list):
+        if len(body) > MAX_BATCH:
+            raise HTTPException(status_code=413,
+                                detail=f"batch too large: {len(body)} cases > MAX_BATCH ({MAX_BATCH}); "
+                                       "split into smaller requests")
+        return [_adjudicate_fastv4_4_one(c, deps) for c in body]
+    return adjudicate_fastv4_4(body, llm=deps.llm, store=deps.store, history=deps.history,
                                settings=deps.settings)
 
 

@@ -371,3 +371,8 @@ class FastV43AdjudicationResult(FastV2AdjudicationResult):
     python_reasoning: str = ""
     ai_reasoning: str | None = None
     rule_applied: str | None = None
+
+
+class FastV44AdjudicationResult(FastV43AdjudicationResult):
+    """Response type for /adjudicate/fastv4.4 only (same fields as fastv4.3; each
+    similar_whitelisted entry also says which side matched)."""

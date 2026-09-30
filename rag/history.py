@@ -138,6 +138,12 @@ def name_keys(name: str) -> set[str]:
     return keys
 
 
+def listed_name_keys(names) -> set[str]:
+    """Index keys for the LISTED (LexisNexis) names of an alert, kept apart from the
+    screened-name keys by an "L" prefix."""
+    return {"L" + k for n in names if n for k in name_keys(n)}
+
+
 def name_from_search_fields(fields: str | None, values: str | None) -> str:
     """The screened party's name from the labelled search fields.
 
@@ -197,6 +203,10 @@ class HistoryStore:
                      json.dumps(meta, ensure_ascii=False)))
                 self._db.executemany("INSERT OR IGNORE INTO name_keys VALUES (?, ?)",
                                      [(k, r.id) for k in name_keys(name)])
+                a = alerts.get(r.id) or {}
+                listed = [meta.get("listed_name"), a.get("entity_name"), a.get("best_name"), a.get("full_name")]
+                self._db.executemany("INSERT OR IGNORE INTO name_keys VALUES (?, ?)",
+                                     [(k, r.id) for k in listed_name_keys(listed)])
                 if fingerprints.get(r.id):
                     self._db.execute("INSERT OR REPLACE INTO payloads VALUES (?, ?)",
                                      (r.id, fingerprints[r.id]))
@@ -240,6 +250,29 @@ class HistoryStore:
                                                   distance=round(1.0 - score, 4))))
         hits.sort(key=lambda h: (-h[0], h[1].id))
         return [h[1] for h in hits]
+
+    def similar_listed(self, listed_names, threshold: float) -> list[tuple[float, RetrievedCase]]:
+        """Past alerts whose LISTED name is similar to any of these listed names:
+        (best OFAC score over the name variants, case), best first."""
+        keys = listed_name_keys(listed_names)
+        if not keys:
+            return []
+        marks = ",".join("?" * len(keys))
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT DISTINCT c.id, c.document, c.metadata, a.entity_name, a.best_name, a.full_name "
+                f"FROM cases c JOIN name_keys k ON k.case_id = c.id LEFT JOIN alerts a ON a.case_id = c.id "
+                f"WHERE k.key IN ({marks})", sorted(keys)).fetchall()
+        hits = []
+        for case_id, document, metadata, en, bn, fn in rows:
+            meta = json.loads(metadata)
+            past = [n for n in (meta.get("listed_name"), en, bn, fn) if n]
+            score = max((ofac_name_similarity(a, b) for a in listed_names if a for b in past), default=0.0)
+            if score >= threshold:
+                hits.append((score, RetrievedCase(id=case_id, document=document, metadata=meta,
+                                                  distance=round(1.0 - score, 4))))
+        hits.sort(key=lambda h: (-h[0], h[1].id))
+        return hits
 
     def repeats(self, fingerprint: str) -> list[RetrievedCase]:
         """Every past alert with this exact payload fingerprint (distance 0.0)."""
