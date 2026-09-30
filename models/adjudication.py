@@ -331,3 +331,43 @@ class FastV41AdjudicationResult(FastV4AdjudicationResult):
 
 class FastV42AdjudicationResult(FastV41AdjudicationResult):
     """Response type for /adjudicate/fastv4.2 only (same fields as fastv4.1)."""
+
+
+class V43Judgement(BaseModel):
+    """The single LLM call of /adjudicate/fastv4.3: based on how similar hits were
+    whitelisted before, should this hit be cleared?"""
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    decision: Literal["CLEAR", "FLAG", "REVIEW"]
+    cited_cases: list[str] = Field(default_factory=list)
+    confidence: float = Field(ge=0.0, le=1.0)
+    reasoning: str
+
+    @field_validator("decision", mode="before")
+    @classmethod
+    def _upper(cls, v):
+        return str(v).strip().upper()
+
+    @field_validator("cited_cases", mode="before")
+    @classmethod
+    def _as_list(cls, v):
+        if v in (None, "", "null"):
+            return []
+        return [str(x) for x in (v if isinstance(v, list) else [v])]
+
+
+class FastV43AdjudicationResult(FastV2AdjudicationResult):
+    """Response type for /adjudicate/fastv4.3 only.
+
+    Outcomes: CLEAR = safe to whitelist, FLAG = similar whitelisted pattern but not
+    sure (a human confirms), REVIEW = no comparable whitelisted pattern.
+    similar_whitelisted  every similar past whitelisted alert shown to the AI, with
+                         its similarity on both sides and the analyst's note
+    python_reasoning     what Python established (repeat, score, cases found)
+    ai_reasoning         the AI's own reasoning (None when the AI was not called)
+    rule_applied         the step that produced the outcome
+    """
+    similar_whitelisted: list[dict] = Field(default_factory=list)
+    python_reasoning: str = ""
+    ai_reasoning: str | None = None
+    rule_applied: str | None = None
