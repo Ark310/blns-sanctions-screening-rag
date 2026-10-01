@@ -83,6 +83,11 @@ CREATE TABLE IF NOT EXISTS embed_cache (
     text_hash TEXT PRIMARY KEY,
     vector    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS note_reasons (
+    case_id TEXT PRIMARY KEY,
+    remarks TEXT NOT NULL,
+    reasons TEXT NOT NULL
+);
 """
 
 
@@ -301,6 +306,36 @@ class HistoryStore:
         keys = ("search_fields", "search_fields_value", "entity_name", "best_name", "full_name",
                 "listing", "file_date")
         return dict(zip(keys, row))
+
+    # ---- analyst-note reasons (read once by the AI, see app/note_reasons.py) ----
+    def set_note_reasons(self, case_id: str, remarks: str, reasons: list[dict]) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO note_reasons VALUES (?, ?, ?)",
+                             (case_id, remarks or "", json.dumps(reasons, ensure_ascii=False)))
+            self._db.commit()
+
+    def note_reasons(self, case_id: str, remarks: str | None = None) -> list[dict] | None:
+        """The reasons the AI read from this case's note; None when the note was never
+        read, or was read before it changed (when `remarks` is given)."""
+        with self._lock:
+            row = self._db.execute("SELECT remarks, reasons FROM note_reasons WHERE case_id = ?",
+                                   (case_id,)).fetchone()
+        if not row or (remarks is not None and row[0] != (remarks or "")):
+            return None
+        return json.loads(row[1])
+
+    def cases_without_note_reasons(self, every: bool = False) -> list[tuple[str, str]]:
+        """(case id, remarks) of every case whose current note has not been read
+        (every=True: of every case)."""
+        with self._lock:
+            rows = self._db.execute("SELECT id, metadata FROM cases").fetchall()
+            done = dict(self._db.execute("SELECT case_id, remarks FROM note_reasons").fetchall())
+        out = []
+        for cid, meta in rows:
+            remarks = (json.loads(meta) or {}).get("remarks", "") or ""
+            if every or done.get(cid) != remarks:
+                out.append((cid, remarks))
+        return out
 
     # ---- embedding cache ----------------------------------------------------
     def cached_embedding(self, text: str, embedder) -> list[float]:

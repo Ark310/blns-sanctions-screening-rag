@@ -21,6 +21,7 @@ REASONS = (
     ("deceased", r"\bdeceased\b|\bdied\b|passed\s+away"),
 )
 _LOCATION = ("address.country", "address.city", "address.state")
+_CHECKABLE = {reason for reason, _ in REASONS}
 
 
 def _rows(trace):
@@ -53,13 +54,32 @@ def _check(reason, trace, listing_text):
     return "not_checkable", ""
 
 
-def check_reason(remarks: str, trace, listing_text: str) -> dict:
-    """{'result': holds|fails|not_checkable, 'checks': [...], 'summary': str}"""
+def check_reason(remarks: str, trace, listing_text: str, reasons: list[dict] | None = None) -> dict:
+    """{'result': holds|fails|not_checkable, 'checks': [...], 'summary': str}
+
+    reasons: what the AI read from the note when the case was loaded (see
+    app/note_reasons.py), [{'reason', 'detail'}]. When given they replace the phrase
+    list below; a reason Python has no field for (different business, other) is
+    not_checkable. None (the note was never read) falls back to the phrase list."""
     checks = []
-    for reason, rx in REASONS:
-        if re.search(rx, remarks or "", re.I):
-            result, detail = _check(reason, trace, listing_text)
-            checks.append(dict(reason=reason, result=result, detail=detail))
+    if reasons is not None:
+        seen = set()
+        for r in reasons:
+            reason, note = r.get("reason", "other"), (r.get("detail") or "").strip()
+            label = f"{reason} ({note})" if note else reason
+            if reason in _CHECKABLE:
+                if reason in seen:
+                    continue
+                seen.add(reason)
+                result, detail = _check(reason, trace, listing_text)
+            else:
+                result, detail = "not_checkable", "Python has no field to check this"
+            checks.append(dict(reason=label, result=result, detail=detail))
+    else:
+        for reason, rx in REASONS:
+            if re.search(rx, remarks or "", re.I):
+                result, detail = _check(reason, trace, listing_text)
+                checks.append(dict(reason=reason, result=result, detail=detail))
     if any(c["result"] == "fails" for c in checks):
         overall = "fails"
     elif any(c["result"] == "holds" for c in checks):
