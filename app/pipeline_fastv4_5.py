@@ -23,6 +23,9 @@ from rag.history import fingerprint_of_case, listing_fingerprint, listing_finger
 
 MAX_CASES = 20
 VECTOR_K_V45 = 20
+# 20 cases make a ~5,500-token prompt; the model default window is 4,096 tokens, which
+# silently cut off the instructions. v4.5's call uses a 12,288-token window.
+NUM_CTX = 12288
 
 
 def similar_whitelisted_listing(case, parsed, comparison, store, history) -> list[dict]:
@@ -123,7 +126,8 @@ def adjudicate_fastv4_5(case, *, llm, store, history, settings) -> FastV45Adjudi
                "; ".join(f"{c['id']} ({c['matched_on']}; {c['relation']}; names {c['name_score']:.2f}/"
                          f"{c['listed_score']:.2f})" for c in cases) + ".")
     try:
-        j: V43Judgement = llm.chat_json(*v45_prompt(case, comparison, cases), V43Judgement, think=False)
+        j: V43Judgement = llm.chat_json(*v45_prompt(case, comparison, cases), V43Judgement, think=False,
+                                        num_ctx=NUM_CTX)
     except Exception as e:                                        # noqa: BLE001
         trace.append(f"llm: failed ({type(e).__name__})")
         return result("FLAG", 0.0, "ai_error", py_text + f" The AI call failed ({type(e).__name__}); "
