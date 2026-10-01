@@ -23,8 +23,8 @@ class FakeLLM:
         return schema.model_validate(out)
 
 
-def _trace(value="Asia Trading | Burnaby | British Columbia | Burma"):
-    c = CaseInput(id="N", search_fields="Name, City, State, Country", search_fields_value=value,
+def _trace(value="Asia Trading | Burnaby | British Columbia | Burma", fields="Name, City, State, Country"):
+    c = CaseInput(id="N", search_fields=fields, search_fields_value=value,
                   xml_entity_name="Asia Sun Trading",
                   xml_listing="Listed Name: Asia Sun Trading  City: Bahan  State: Yangon Region  Country: Burma  ")
     return build_comparison_trace(c, parse_case(c))
@@ -42,8 +42,8 @@ def history(tmp_path):
 def test_read_note_keeps_known_types_and_maps_unknown_ones_to_other():
     llm = FakeLLM({"reasons": [{"reason": "Different Name", "detail": "company names differ"},
                                {"reason": "wrong gender", "detail": "male vs female"}]})
-    assert read_note(llm, "x") == [dict(reason="different name", detail="company names differ"),
-                                   dict(reason="other", detail="male vs female")]
+    assert read_note(llm, "x") == [dict(reason="different name", detail="company names differ", level=""),
+                                   dict(reason="other", detail="male vs female", level="")]
 
 
 def test_an_empty_note_needs_no_ai_call():
@@ -54,7 +54,7 @@ def test_an_empty_note_needs_no_ai_call():
 def test_annotate_reads_each_note_once(history):
     llm = FakeLLM({"reasons": [{"reason": "different name", "detail": "d"}]}, {"reasons": []})
     assert annotate(history, llm, log=lambda *_: None) == (2, 0)
-    assert history.note_reasons("A") == [dict(reason="different name", detail="d")]
+    assert history.note_reasons("A") == [dict(reason="different name", detail="d", level="")]
     assert history.note_reasons("B") == []
     assert annotate(history, FakeLLM(), log=lambda *_: None) == (0, 0)           # nothing left to read
 
@@ -92,3 +92,30 @@ def test_an_empty_ai_reading_is_not_checkable_and_ignores_the_phrase_list():
 
 def test_a_note_never_read_falls_back_to_the_phrase_list():
     assert check_reason("NAME IS DIFFERENT", _trace(), "")["checks"][0]["reason"] == "different name"
+
+
+def test_the_location_level_is_kept_for_location_reasons_only():
+    llm = FakeLLM({"reasons": [{"reason": "different location", "detail": "Canada vs Singapore", "level": "Country"},
+                               {"reason": "different name", "detail": "n", "level": "city"},
+                               {"reason": "different location", "detail": "BC", "level": "province"}]})
+    assert [(r["reason"], r["level"]) for r in read_note(llm, "x")] == [
+        ("different location", "country"), ("different name", ""), ("different location", "state")]
+
+
+def test_a_country_reason_fails_when_the_countries_now_match():
+    c = check_reason("", _trace(), "", reasons=[dict(reason="different location", detail="Canada vs Singapore",
+                                                     level="country")])
+    assert c["result"] == "fails" and "country: ours Burma / listed Burma (exact)" in c["summary"]
+    assert "city" not in c["summary"]
+
+
+def test_a_city_reason_still_holds_when_only_the_city_differs():
+    c = check_reason("", _trace(), "", reasons=[dict(reason="different location", detail="Burnaby vs Bahan",
+                                                     level="city")])
+    assert c["result"] == "holds"
+
+
+def test_a_level_with_no_value_on_this_alert_is_not_checkable():
+    c = check_reason("", _trace("Asia Trading | Burnaby | British Columbia", "Name, City, State"), "",
+                     reasons=[dict(reason="different location", detail="x", level="country")])
+    assert c["result"] == "not_checkable" and "no country to compare" in c["summary"]

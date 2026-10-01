@@ -28,12 +28,20 @@ def _rows(trace):
     return {r.field: r for r in trace.comparisons if r.method != "not_evaluated"}
 
 
-def _check(reason, trace, listing_text):
+# The place an analyst's "different location" compares, as read by the AI (see
+# app/note_reasons.py). The street is never scored, so an address reason - and a
+# reason with no level (the phrase list) - reads all three scored fields.
+_LEVEL_FIELDS = {"country": ("address.country",), "state": ("address.state",),
+                 "city": ("address.city",), "address": _LOCATION}
+
+
+def _check(reason, trace, listing_text, level=""):
     by = _rows(trace)
     if reason == "different location":
-        known = [by[f] for f in _LOCATION if f in by and by[f].result != "unknown"]
+        fields = _LEVEL_FIELDS.get(level, _LOCATION)
+        known = [by[f] for f in fields if f in by and by[f].result != "unknown"]
         if not known:
-            return "not_checkable", "no location to compare on this alert"
+            return "not_checkable", f"no {level if fields != _LOCATION else 'location'} to compare on this alert"
         diff = [r for r in known if r.result == "mismatch"]
         detail = "; ".join(f"{r.field.split('.')[-1]}: ours {r.input_value} / listed {r.candidate_value} ({r.result})"
                            for r in known)
@@ -58,20 +66,22 @@ def check_reason(remarks: str, trace, listing_text: str, reasons: list[dict] | N
     """{'result': holds|fails|not_checkable, 'checks': [...], 'summary': str}
 
     reasons: what the AI read from the note when the case was loaded (see
-    app/note_reasons.py), [{'reason', 'detail'}]. When given they replace the phrase
-    list below; a reason Python has no field for (different business, other) is
+    app/note_reasons.py), [{'reason', 'detail', 'level'}]. When given they replace the
+    phrase list below; a different location is checked at its level only (country,
+    state, city); a reason Python has no field for (different business, other) is
     not_checkable. None (the note was never read) falls back to the phrase list."""
     checks = []
     if reasons is not None:
         seen = set()
         for r in reasons:
             reason, note = r.get("reason", "other"), (r.get("detail") or "").strip()
-            label = f"{reason} ({note})" if note else reason
+            level = (r.get("level") or "") if reason == "different location" else ""
+            label = reason + (f", {level}" if level else "") + (f" ({note})" if note else "")
             if reason in _CHECKABLE:
-                if reason in seen:
+                if (reason, level) in seen:
                     continue
-                seen.add(reason)
-                result, detail = _check(reason, trace, listing_text)
+                seen.add((reason, level))
+                result, detail = _check(reason, trace, listing_text, level)
             else:
                 result, detail = "not_checkable", "Python has no field to check this"
             checks.append(dict(reason=label, result=result, detail=detail))
