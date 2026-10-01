@@ -3,7 +3,7 @@ checks those reasons on each new alert (app/reason_checks.py). Fakes only."""
 import pytest
 
 from app.comparison import build_comparison_trace
-from app.note_reasons import annotate, read_note
+from app.note_reasons import annotate, from_note, read_note
 from app.pipeline import parse_case
 from app.reason_checks import check_reason
 from models.adjudication import CaseInput
@@ -42,7 +42,8 @@ def history(tmp_path):
 def test_read_note_keeps_known_types_and_maps_unknown_ones_to_other():
     llm = FakeLLM({"reasons": [{"reason": "Different Name", "detail": "company names differ"},
                                {"reason": "wrong gender", "detail": "male vs female"}]})
-    assert read_note(llm, "x") == [dict(reason="different name", detail="company names differ", level=""),
+    assert read_note(llm, "company names differ; male vs female") == [
+        dict(reason="different name", detail="company names differ", level=""),
                                    dict(reason="other", detail="male vs female", level="")]
 
 
@@ -98,7 +99,7 @@ def test_the_location_level_is_kept_for_location_reasons_only():
     llm = FakeLLM({"reasons": [{"reason": "different location", "detail": "Canada vs Singapore", "level": "Country"},
                                {"reason": "different name", "detail": "n", "level": "city"},
                                {"reason": "different location", "detail": "BC", "level": "province"}]})
-    assert [(r["reason"], r["level"]) for r in read_note(llm, "x")] == [
+    assert [(r["reason"], r["level"]) for r in read_note(llm, "Canada vs Singapore, n, BC")] == [
         ("different location", "country"), ("different name", ""), ("different location", "state")]
 
 
@@ -119,3 +120,15 @@ def test_a_level_with_no_value_on_this_alert_is_not_checkable():
     c = check_reason("", _trace("Asia Trading | Burnaby | British Columbia", "Name, City, State"), "",
                      reasons=[dict(reason="different location", detail="x", level="country")])
     assert c["result"] == "not_checkable" and "no country to compare" in c["summary"]
+
+
+def test_a_detail_the_note_does_not_contain_is_dropped_but_the_reason_kept():
+    llm = FakeLLM({"reasons": [{"reason": "different location", "detail": "client in BC, match in Burma",
+                                "level": "country"}]})
+    assert read_note(llm, "Our client's name and location were diff from the entity") == [
+        dict(reason="different location", detail="", level="country")]
+
+
+def test_words_run_together_in_the_note_still_count_as_its_own():
+    assert from_note("company names different", "not a matchcompany names differentclient in BC")
+    assert not from_note("company names are different", "name different")

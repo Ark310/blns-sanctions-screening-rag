@@ -10,6 +10,7 @@ into the history, so screening an alert costs no extra AI call.
     python -m app.note_reasons --all      read every note again
 """
 import argparse
+import re
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -19,19 +20,20 @@ REASON_TYPES = ("different name", "different location", "different date of birth
 SYSTEM = (
     "You read a compliance analyst's note on a watchlist hit that was cleared (whitelisted) and list "
     "the reasons the analyst gives for it not being a match. Use only these reason types:\n"
-    "- different name: our customer's name differs from the listed name (e.g. 'company names are "
-    "different', 'different legal entity name', 'partial name')\n"
+    "- different name: our customer's name differs from the listed name (e.g. 'surname differs', "
+    "'not the same entity name')\n"
     "- different location: our customer is in a different place from the listed party (country, "
-    "province/state, city or address; e.g. 'client in BC, match in Burma', 'located in Singapore'). "
+    "province/state, city or address; e.g. 'customer in Ontario, hit in Peru', 'based in Lagos'). "
     "Give its level: the broadest place the analyst compares - \"country\" when either side is named "
-    "by its country ('client in BC, match in Burma' -> country; 'Canada vs Singapore' -> country), "
-    "\"state\" for province/state, \"city\" for city, \"address\" for street addresses\n"
+    "by its country ('customer in Ontario, hit in Peru' -> country), \"state\" for province/state, "
+    "\"city\" for city, \"address\" for street addresses\n"
     "- different date of birth: different DOB or age\n"
     "- deceased: the listed person has died\n"
     "- different business: different nature of business / industry / occupation\n"
     "- other: any other reason (e.g. below threshold, different gender, not our client)\n"
-    "For each reason give a short detail in the analyst's terms (at most 20 words). Only list reasons "
-    "the note actually states; a note with no reason (e.g. only a web link) gives an empty list. "
+    "For each reason, detail is the analyst's OWN words for it, copied from the note (at most 20 "
+    "words) - never words the note does not contain. Only list reasons the note actually states; a "
+    "note with no reason (e.g. only a web link) gives an empty list. "
     'Respond with ONLY this JSON: {"reasons": [{"reason": "<type>", "detail": "<text>", '
     '"level": "country"|"state"|"city"|"address"|""}]} (level only for different location, else "")'
 )
@@ -61,6 +63,17 @@ class NoteReasons(BaseModel):
     reasons: list[NoteReason] = Field(default_factory=list)
 
 
+def from_note(detail: str, remarks: str, share: float = 0.8) -> bool:
+    """Whether a detail is the note's own words: at least `share` of its words appear in
+    the note. Substring match, because notes often lose their line breaks and run
+    words together ("not a matchcompany names different"). A detail that fails is
+    dropped (the reason type is kept), so the audit trail never shows words the
+    analyst did not write."""
+    note = (remarks or "").lower()
+    words = re.findall(r"[a-z0-9]+", (detail or "").lower())
+    return bool(words) and sum(w in note for w in words) / len(words) >= share
+
+
 def read_note(llm, remarks: str) -> list[dict]:
     """The reasons stated in one analyst note, as [{'reason', 'detail', 'level'}]."""
     if not (remarks or "").strip():
@@ -69,10 +82,11 @@ def read_note(llm, remarks: str) -> list[dict]:
     seen, reasons = set(), []
     for r in out.reasons:
         level = r.level if r.reason == "different location" and r.level in LEVELS else ""
-        key = (r.reason, r.detail.strip().lower(), level)
+        detail = r.detail.strip() if from_note(r.detail, remarks) else ""
+        key = (r.reason, detail.lower(), level)
         if key not in seen:
             seen.add(key)
-            reasons.append(dict(reason=r.reason, detail=r.detail.strip(), level=level))
+            reasons.append(dict(reason=r.reason, detail=detail, level=level))
     return reasons
 
 
