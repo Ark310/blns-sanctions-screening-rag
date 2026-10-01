@@ -19,7 +19,8 @@ class FakeLLM:
     def __init__(self, *outputs):
         self._outputs, self.calls, self.prompts = list(outputs), 0, []
 
-    def chat_json(self, system, user, schema, think=None):
+    def chat_json(self, system, user, schema, think=None, num_ctx=None):
+        self.num_ctx = num_ctx
         if self.calls >= len(self._outputs):
             raise AssertionError("LLM called but no output queued")
         self.prompts.append(user)
@@ -146,3 +147,10 @@ def test_fastv4_5_endpoint(history):
         assert j["disposition"] == "CLEAR" and j["similar_whitelisted"][0]["matched_on"] == "listed name"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_v45_uses_the_larger_context_window(history):
+    _seed(history, "L1", name="JOHN OTHER")
+    llm = FakeLLM(_j("CLEAR", ["L1"]))
+    _run(history, llm)
+    assert llm.num_ctx == 12288
