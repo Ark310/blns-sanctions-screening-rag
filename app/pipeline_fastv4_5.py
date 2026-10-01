@@ -13,7 +13,8 @@ from app.comparison import build_comparison_trace, ofac_name_similarity
 from app.pipeline import _precedents, parse_case
 from app.pipeline_fastv2 import _field_lists, auto_clear_confidence, explain_score
 from app.pipeline_fastv4 import then_vs_now
-from app.pipeline_fastv4_3 import REPEAT_CONFIDENCE, SAME, SIMILAR, WHITELISTED, _listed_names
+from app.pipeline_fastv4_3 import REPEAT_CONFIDENCE, SAME, SIMILAR, WHITELISTED, _listed_names, \
+    reasons_not_holding
 from app.pipeline_merged import _screened_name
 from app.prompts_v4_5 import v45_prompt
 from app.reason_checks import check_reason
@@ -139,6 +140,10 @@ def adjudicate_fastv4_5(case, *, llm, store, history, settings) -> FastV45Adjudi
         return result("FLAG", j.confidence, "clear_without_valid_citation",
                       py_text + " The AI chose CLEAR but did not cite a whitelisted case it was shown, so a human "
                       "confirms.", ai_text=j.reasoning, cases=cases, cited=valid, llm_called=True)
+    why = reasons_not_holding(cases, valid) if j.decision == "CLEAR" else None
+    if why:
+        return result("FLAG", j.confidence, "clear_reason_does_not_hold", py_text + " " + why,
+                      ai_text=j.reasoning, cases=cases, cited=valid, llm_called=True)
     rule = {"CLEAR": "similar_pattern_whitelistable", "FLAG": "similar_pattern_not_sure",
             "REVIEW": "no_comparable_pattern"}[j.decision]
     return result(j.decision, j.confidence, rule, py_text, ai_text=j.reasoning, cases=cases, cited=valid,

@@ -51,7 +51,7 @@ class FakeStore:
 LISTING = "Listed Name: Maya Sharma  Country: Nepal  City: Kathmandu  "
 
 
-def _case(value="Maya Sharma | Kathmandu | Nepal", listed="Maya Sharma", listing=LISTING):
+def _case(value="Maya Sharma | Pokhara | Nepal", listed="Maya Sharma", listing=LISTING):
     return CaseInput(id="NEW", search_fields="Name, City, Country", search_fields_value=value,
                      xml_entity_name=listed, xml_listing=listing)
 
@@ -193,9 +193,15 @@ def test_fastv4_4_endpoint(history):
     app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(_j("CLEAR", ["W1"])),
                                                        FakeStore(), history)
     try:
-        body = {"id": "A1", "search_fields": "Name, City, Country", "search_fields_value": "Maya Sharma | Kathmandu | Nepal",
+        body = {"id": "A1", "search_fields": "Name, City, Country", "search_fields_value": "Maya Sharma | Pokhara | Nepal",
                 "xml_entity_name": "Maya Sharma", "xml_listing": LISTING}
         j = TestClient(app).post("/adjudicate/fastv4.4", json=body).json()
         assert j["disposition"] == "CLEAR" and j["similar_whitelisted"] and j["python_reasoning"]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_clear_on_a_reason_that_fails_becomes_flag(history):
+    _seed(history, "W1")
+    res = _run(_case(value="Maya Sharma | Kathmandu | Nepal"), history, FakeLLM(_j("CLEAR", ["W1"])))
+    assert (res.disposition, res.rule_applied) == ("FLAG", "clear_reason_does_not_hold")
