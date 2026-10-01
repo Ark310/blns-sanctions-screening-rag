@@ -376,3 +376,7 @@ class FastV43AdjudicationResult(FastV2AdjudicationResult):
 class FastV44AdjudicationResult(FastV43AdjudicationResult):
     """Response type for /adjudicate/fastv4.4 only (same fields as fastv4.3; each
     similar_whitelisted entry also says which side matched)."""
+
+
+class FastV45AdjudicationResult(FastV44AdjudicationResult):
+    """Response type for /adjudicate/fastv4.5 only (same fields as fastv4.4)."""
