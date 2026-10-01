@@ -202,6 +202,20 @@ class ComparisonRow(BaseModel):
     notes: str
 
 
+class ListingRow(BaseModel):
+    """One row of a LexisNexis listing as split by the v2 parser, with its score."""
+    row: str
+    name: str
+    entity_type: str = ""
+    country: str = ""
+    state: str = ""
+    city: str = ""
+    dob: str = ""
+    id: str = ""
+    score: float = 0.0
+    best: bool = False
+
+
 class ComparisonTrace(BaseModel):
     blocking_checks: list[BlockingCheckRow] = Field(default_factory=list)
     comparisons: list[ComparisonRow] = Field(default_factory=list)
@@ -215,6 +229,11 @@ class ComparisonTrace(BaseModel):
     # alongside the score: 1.0 score with 0.45 coverage means "everything we could
     # check matched, but we could only check 45% of the evidence base".
     evidence_coverage: float = 0.0
+
+    # A LexisNexis listing split by the v2 parser: every row and its score. The
+    # comparisons above are the best row's. Empty when the listing was read the
+    # old way.
+    listing_rows: list[ListingRow] = Field(default_factory=list)
 
 
 class FastAdjudicationResult(AdjudicationResult):

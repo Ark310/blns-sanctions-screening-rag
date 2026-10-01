@@ -2,7 +2,10 @@ import re
 
 import ftfy
 
+from app.ln_parser_v2 import parse_listing as v2_parse_listing
+
 _WS = re.compile(r"\s+")
+_LEXISNEXIS = re.compile(r"Address Information|AKA Listing")
 
 # Section-header labels that can appear immediately after an empty optional
 # field (e.g. "Country:    AKA Listing"). Lazy regex captures on empty
@@ -90,6 +93,16 @@ def parse_listing(raw: str | None) -> dict:
         re.DOTALL,
     )
     out["notes"] = normalize_text(m.group(1)) if m else None
+
+    # A LexisNexis listing: the listed name, aliases and countries are taken from the
+    # v2 listing reader (app.ln_parser_v2), the same reader scoring uses, so history
+    # search and scoring read a listing the same way.
+    if re.search(r"Name\s*:", text) and _LEXISNEXIS.search(text):
+        v2 = v2_parse_listing(text)
+        if v2["recognised"]:
+            out["listed_name"] = v2["name"]
+            out["akas"] = v2["aliases"]
+            out["countries"] = sorted({a[0] for a in v2["addresses"] if a[0]})
     return out
 
 
