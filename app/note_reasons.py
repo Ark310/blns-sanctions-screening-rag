@@ -22,20 +22,33 @@ SYSTEM = (
     "- different name: our customer's name differs from the listed name (e.g. 'company names are "
     "different', 'different legal entity name', 'partial name')\n"
     "- different location: our customer is in a different place from the listed party (country, "
-    "province/state, city or address; e.g. 'client in BC, match in Burma', 'located in Singapore')\n"
+    "province/state, city or address; e.g. 'client in BC, match in Burma', 'located in Singapore'). "
+    "Give its level: the broadest place the analyst compares - \"country\" when either side is named "
+    "by its country ('client in BC, match in Burma' -> country; 'Canada vs Singapore' -> country), "
+    "\"state\" for province/state, \"city\" for city, \"address\" for street addresses\n"
     "- different date of birth: different DOB or age\n"
     "- deceased: the listed person has died\n"
     "- different business: different nature of business / industry / occupation\n"
     "- other: any other reason (e.g. below threshold, different gender, not our client)\n"
     "For each reason give a short detail in the analyst's terms (at most 20 words). Only list reasons "
     "the note actually states; a note with no reason (e.g. only a web link) gives an empty list. "
-    'Respond with ONLY this JSON: {"reasons": [{"reason": "<type>", "detail": "<text>"}]}'
+    'Respond with ONLY this JSON: {"reasons": [{"reason": "<type>", "detail": "<text>", '
+    '"level": "country"|"state"|"city"|"address"|""}]} (level only for different location, else "")'
 )
+
+LEVELS = ("country", "state", "city", "address")
 
 
 class NoteReason(BaseModel):
     reason: str
     detail: str = ""
+    level: str = ""                       # different location only: country / state / city / address
+
+    @field_validator("level", mode="before")
+    @classmethod
+    def _level(cls, v):
+        v = str(v or "").strip().lower()
+        return {"province": "state", "province/state": "state"}.get(v, v)
 
     @field_validator("reason", mode="before")
     @classmethod
@@ -49,16 +62,17 @@ class NoteReasons(BaseModel):
 
 
 def read_note(llm, remarks: str) -> list[dict]:
-    """The reasons stated in one analyst note, as [{'reason', 'detail'}]."""
+    """The reasons stated in one analyst note, as [{'reason', 'detail', 'level'}]."""
     if not (remarks or "").strip():
         return []
     out: NoteReasons = llm.chat_json(SYSTEM, f"Analyst note:\n{remarks}", NoteReasons, think=False)
     seen, reasons = set(), []
     for r in out.reasons:
-        key = (r.reason, r.detail.strip().lower())
+        level = r.level if r.reason == "different location" and r.level in LEVELS else ""
+        key = (r.reason, r.detail.strip().lower(), level)
         if key not in seen:
             seen.add(key)
-            reasons.append(dict(reason=r.reason, detail=r.detail.strip()))
+            reasons.append(dict(reason=r.reason, detail=r.detail.strip(), level=level))
     return reasons
 
 
