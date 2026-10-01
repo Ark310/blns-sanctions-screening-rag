@@ -26,10 +26,11 @@ import re
 import unicodedata
 from datetime import datetime
 
+from app.ln_parser_v2 import parse_listing as v2_parse_listing, rows_for as v2_rows_for, suffix as v2_suffix
 from ingest.parse import normalize_text
 from models.adjudication import (
     COMPARISON_FIELDS, BlockingCheckRow, CaseInput, ComparisonRow,
-    ComparisonTrace, ParsedCase,
+    ComparisonTrace, ListingRow, ParsedCase,
 )
 
 UNKNOWN = "unknown"
@@ -790,7 +791,7 @@ def _type_label(value: bool | None) -> str:
     return "" if value is None else ("company" if value else "individual")
 
 
-def _entity_type_labels(case: CaseInput) -> tuple[str, str, str, bool]:
+def _entity_type_labels(case: CaseInput, listed_type: str = "") -> tuple[str, str, str, bool]:
     """(screened label, listed label, source note, both declared individual).
 
     Only a DECLARED type is used: the caller's xml_entity_type, or the listing's
@@ -801,28 +802,89 @@ def _entity_type_labels(case: CaseInput) -> tuple[str, str, str, bool]:
 
     The fourth value gates DOB scoring, which requires both sides declared
     individual.
+
+    listed_type is the type the v2 listing reader gives a LexisNexis listing
+    (corporate / individual); when set it is the listing's type, as decided.
     """
     declared_screened = declared_entity_type(case.xml_entity_type)
-    declared_listed = _listed_entity_type(case.xml_listing or "")
+    from_v2 = declared_entity_type(listed_type) if listed_type else None
+    declared_listed = from_v2 if from_v2 is not None else _listed_entity_type(case.xml_listing or "")
 
-    def _side(value: bool | None) -> str:
-        return "not provided" if value is None else f"declared {_type_label(value)}"
+    def _side(value: bool | None, v2: bool = False) -> str:
+        if value is None:
+            return "not provided"
+        return f"{'v2 parser' if v2 else 'declared'} {_type_label(value)}"
 
     source = (f"Entity type -- screened: {_side(declared_screened)}; "
-              f"listing: {_side(declared_listed)}.")
+              f"listing: {_side(declared_listed, from_v2 is not None)}.")
     both_declared_individual = declared_screened is False and declared_listed is False
     return (_type_label(declared_screened), _type_label(declared_listed), source,
             both_declared_individual)
 
 
+# A LexisNexis listing: a "Name:" plus one of its section headers. Anything else
+# (e.g. a hand-written "Listed Name: X  Country: Y") is read the old way.
+_LEXISNEXIS = re.compile(r"Address Information|AKA Listing")
+
+
+def _v2_rows(case: CaseInput, parsed: ParsedCase) -> list[tuple]:
+    """The listing read by the v2 parser: (name, type, country, state, city, dob, id)
+    rows, every name x DOB x ID x address. A matched name on the request that the
+    listing text does not carry is added as one more name. [] when the listing is
+    not in LexisNexis form."""
+    raw = case.xml_listing or ""
+    if not (re.search(r"Name\s*:", raw) and _LEXISNEXIS.search(raw)):
+        return []
+    p = v2_parse_listing(raw)
+    if not p["recognised"]:
+        return []
+    known = {n.lower() for n in [p["name"], *p["aliases"]]}
+    p["aliases"] += [n for n in parsed.matched_names if n.lower() not in known]
+    return v2_rows_for(p)
+
+
 def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTrace:
     """Deterministic trace for one alert. Pure: same input -> same output.
 
+    A LexisNexis listing is first split by the v2 parser into rows (each name or
+    alias x each address x DOB x ID). Every row is scored and the highest-scoring
+    row is the trace returned; listing_rows lists them all, the winner marked.
+    Other listings are scored once, read the old way.
+    """
+    rows = _v2_rows(case, parsed)
+    if not rows:
+        return _trace_one(case, parsed)
+    # v2 does not output the street; the street row is shown for audit only, never
+    # scored, so it is still read from the listing text.
+    street = ", ".join(_tolerant(case.xml_listing or "", "street"))
+    traces = []
+    for name, etype, country, state, city, dob, ident in rows:
+        candidates = {f: v for f, v in (("name", name), ("address.country", country),
+                                        ("address.state", state), ("address.city", city),
+                                        ("address", street), ("dob", dob), ("id", ident)) if v}
+        traces.append(_trace_one(case, parsed, candidates=candidates, listed_type=etype))
+    best = max(range(len(rows)), key=lambda i: traces[i].deterministic_score)   # first on a tie
+    trace = traces[best]
+    trace.listing_rows = [
+        ListingRow(row=v2_suffix(i), name=r[0], entity_type=r[1], country=r[2], state=r[3],
+                   city=r[4], dob=r[5], id=r[6], score=traces[i].deterministic_score, best=i == best)
+        for i, r in enumerate(rows)]
+    return trace
+
+
+def _trace_one(case: CaseInput, parsed: ParsedCase, candidates: dict[str, str] | None = None,
+               listed_type: str = "") -> ComparisonTrace:
+    """One scoring pass.
+
         deterministic_score = max(name JW, best alias JW) + sum(field points)
         range -0.88 .. +1.68            match threshold MATCH_THRESHOLD (0.80)
+
+    candidates, when given, are the listing-side values of one v2 row; otherwise
+    they are read from the listing the old way.
     """
     aligned, misalignment = _align_search_fields(case)
-    candidates = _candidates(parsed, case.xml_listing or "")
+    if candidates is None:
+        candidates = _candidates(parsed, case.xml_listing or "")
 
     # Without usable per-field alignment the whole screened blob is all we have;
     # use it for the name row so a name comparison is still possible.
@@ -831,7 +893,7 @@ def build_comparison_trace(case: CaseInput, parsed: ParsedCase) -> ComparisonTra
     # A date of birth only bears on identity between two people. Anything less
     # than two DECLARED individuals -- an entity on either side, or a type not
     # provided -- means the DOB row scores 0.00 either way.
-    et_screened, et_listed, et_note, both_individuals = _entity_type_labels(case)
+    et_screened, et_listed, et_note, both_individuals = _entity_type_labels(case, listed_type)
 
     rows: dict[str, ComparisonRow] = {}
 
