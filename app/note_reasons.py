@@ -26,7 +26,7 @@ SYSTEM = (
     "province/state, city or address; e.g. 'customer in Ontario, hit in Peru', 'based in Lagos'). "
     "Give its level: the broadest place the analyst compares - \"country\" when either side is named "
     "by its country ('customer in Ontario, hit in Peru' -> country), \"state\" for province/state, "
-    "\"city\" for city, \"address\" for street addresses\n"
+    "\"city\" for city, \"address\" for street addresses; \"country\" when the note does not say\n"
     "- different date of birth: different DOB or age\n"
     "- deceased: the listed person has died\n"
     "- different business: different nature of business / industry / occupation\n"
@@ -81,7 +81,8 @@ def read_note(llm, remarks: str) -> list[dict]:
     out: NoteReasons = llm.chat_json(SYSTEM, f"Analyst note:\n{remarks}", NoteReasons, think=False)
     seen, reasons = set(), []
     for r in out.reasons:
-        level = r.level if r.reason == "different location" and r.level in LEVELS else ""
+        # A location reason that does not say which place is a country reason (decided).
+        level = "" if r.reason != "different location" else (r.level if r.level in LEVELS else "country")
         detail = r.detail.strip() if from_note(r.detail, remarks) else ""
         key = (r.reason, detail.lower(), level)
         if key not in seen:

@@ -132,3 +132,9 @@ def test_a_detail_the_note_does_not_contain_is_dropped_but_the_reason_kept():
 def test_words_run_together_in_the_note_still_count_as_its_own():
     assert from_note("company names different", "not a matchcompany names differentclient in BC")
     assert not from_note("company names are different", "name different")
+
+
+def test_a_location_reason_with_no_level_is_a_country_reason():
+    llm = FakeLLM({"reasons": [{"reason": "different location", "detail": "location were diff", "level": ""},
+                               {"reason": "different location", "detail": "x", "level": "planet"}]})
+    assert [r["level"] for r in read_note(llm, "location were diff, x")] == ["country", "country"]
