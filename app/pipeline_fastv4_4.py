@@ -65,7 +65,8 @@ def similar_whitelisted_or(case, parsed, comparison, store, history) -> list[dic
                         remarks=(r.metadata or {}).get("remarks", ""), tags=(r.metadata or {}).get("tags", ""),
                         date=payload.get("file_date"),
                         table=then_vs_now(comparison, our_name, payload) if payload else [],
-                        check=check_reason((r.metadata or {}).get("remarks", ""), comparison, case.xml_listing or "")))
+                        check=check_reason((r.metadata or {}).get("remarks", ""), comparison, case.xml_listing or "",
+                                           reasons=history.note_reasons(cid, (r.metadata or {}).get("remarks", "")))))
     out.sort(key=lambda c: (c["matched_on"] != "both names", -max(c["name_score"], c["listed_score"]),
                             -(c["name_score"] + c["listed_score"]), c["id"]))
     return out[:MAX_CASES]

@@ -71,7 +71,8 @@ def similar_whitelisted_listing(case, parsed, comparison, store, history) -> lis
                         remarks=(r.metadata or {}).get("remarks", ""), tags=(r.metadata or {}).get("tags", ""),
                         date=payload.get("file_date"),
                         table=then_vs_now(comparison, our_name, payload) if payload else [],
-                        check=check_reason((r.metadata or {}).get("remarks", ""), comparison, case.xml_listing or "")))
+                        check=check_reason((r.metadata or {}).get("remarks", ""), comparison, case.xml_listing or "",
+                                           reasons=history.note_reasons(cid, (r.metadata or {}).get("remarks", "")))))
     out.sort(key=lambda c: (not c["on_listed"], -c["listed_score"] if c["on_listed"] else c["meaning_rank"], c["id"]))
     return out[:MAX_CASES]
 
