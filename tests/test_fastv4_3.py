@@ -51,7 +51,7 @@ class FakeStore:
 LISTING = "Listed Name: Maya Sharma  Country: Nepal  City: Kathmandu  "
 
 
-def _case(value="Maya Sharma | Kathmandu | Nepal", listed="Maya Sharma", listing=LISTING):
+def _case(value="Maya Sharma | Pokhara | Nepal", listed="Maya Sharma", listing=LISTING):
     return CaseInput(id="NEW", search_fields="Name, City, Country", search_fields_value=value,
                      xml_entity_name=listed, xml_listing=listing)
 
@@ -172,9 +172,38 @@ def test_fastv4_3_endpoint(history):
     app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(_j("CLEAR", ["W1"])),
                                                        FakeStore(), history)
     try:
-        body = {"id": "A1", "search_fields": "Name, City, Country", "search_fields_value": "Maya Sharma | Kathmandu | Nepal",
+        body = {"id": "A1", "search_fields": "Name, City, Country", "search_fields_value": "Maya Sharma | Pokhara | Nepal",
                 "xml_entity_name": "Maya Sharma", "xml_listing": LISTING}
         j = TestClient(app).post("/adjudicate/fastv4.3", json=body).json()
         assert j["disposition"] == "CLEAR" and j["similar_whitelisted"] and j["python_reasoning"]
     finally:
         app.dependency_overrides.clear()
+
+
+# --- a CLEAR must rest on a cited case whose analyst reason still holds -------------------
+
+def test_clear_on_a_reason_that_fails_becomes_flag(history):
+    _seed(history, "W1")                                    # "DIFFERENT LOCATION" ...
+    c = _case(value="Maya Sharma | Kathmandu | Nepal")       # ... but the location now matches
+    res = _run(c, history, FakeLLM(_j("CLEAR", ["W1"])))
+    assert (res.disposition, res.rule_applied) == ("FLAG", "clear_reason_does_not_hold")
+    assert "W1 (different location: FAILS" in res.python_reasoning and res.ai_reasoning == "r"
+
+
+def test_clear_on_a_note_with_no_checkable_reason_becomes_flag(history):
+    _seed(history, "W1", remarks="see https://example.com")
+    res = _run(_case(), history, FakeLLM(_j("CLEAR", ["W1"])))
+    assert res.rule_applied == "clear_reason_does_not_hold"
+    assert "no checkable reason" in res.python_reasoning
+
+
+def test_one_cited_case_whose_reason_holds_is_enough(history):
+    _seed(history, "W1", remarks="see https://example.com")
+    _seed(history, "W2")
+    res = _run(_case(), history, FakeLLM(_j("CLEAR", ["W1", "W2"])))
+    assert (res.disposition, res.rule_applied) == ("CLEAR", "similar_pattern_whitelistable")
+
+
+def test_flag_and_review_from_the_ai_are_unchanged(history):
+    _seed(history, "W1", remarks="see https://example.com")
+    assert _run(_case(), history, FakeLLM(_j("FLAG", ["W1"]))).rule_applied == "similar_pattern_not_sure"

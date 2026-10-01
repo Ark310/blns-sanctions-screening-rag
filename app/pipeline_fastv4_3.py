@@ -79,6 +79,18 @@ def similar_whitelisted(case, parsed, comparison, store, history) -> list[dict]:
     return out[:MAX_CASES]
 
 
+def reasons_not_holding(cases, cited) -> str | None:
+    """A CLEAR stands only on a cited case whose analyst reason Python checked and found
+    still HOLDS on this alert. None when one does; otherwise why the CLEAR becomes FLAG.
+    A reason that FAILS, or a note with no reason Python can check, does not count."""
+    by_id = {c["id"]: c for c in cases}
+    if any(by_id[cid]["check"]["result"] == "holds" for cid in cited if cid in by_id):
+        return None
+    detail = "; ".join(f"{cid} ({by_id[cid]['check']['summary']})" for cid in cited if cid in by_id)
+    return ("The AI chose CLEAR, but no cited case has an analyst reason that still holds on this alert: "
+            f"{detail}. A human confirms.")
+
+
 def _public(c) -> dict:
     return dict(case_id=c["id"], relation=c["relation"], name_score=c["name_score"], listed_score=c["listed_score"],
                 analyst_note=(c["remarks"] or "")[:400], date=c["date"], python_reason_check=c["check"]["summary"],
@@ -148,6 +160,10 @@ def adjudicate_fastv4_3(case, *, llm, store, history, settings) -> FastV43Adjudi
         return result("FLAG", j.confidence, "clear_without_valid_citation",
                       py_text + " The AI chose CLEAR but did not cite a whitelisted case it was shown, so a human "
                       "confirms.", ai_text=j.reasoning, cases=cases, cited=valid, llm_called=True)
+    why = reasons_not_holding(cases, valid) if j.decision == "CLEAR" else None
+    if why:
+        return result("FLAG", j.confidence, "clear_reason_does_not_hold", py_text + " " + why,
+                      ai_text=j.reasoning, cases=cases, cited=valid, llm_called=True)
     rule = {"CLEAR": "similar_pattern_whitelistable", "FLAG": "similar_pattern_not_sure",
             "REVIEW": "no_comparable_pattern"}[j.decision]
     return result(j.decision, j.confidence, rule, py_text, ai_text=j.reasoning, cases=cases, cited=valid,
