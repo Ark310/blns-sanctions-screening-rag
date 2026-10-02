@@ -1,0 +1,60 @@
+"""Model tests: /adjudicate/modeltest/<model>.
+
+fastv4.4 exactly (exact repeat -> CLEAR, score < 0.80 -> CLEAR, up to 10 similar past
+whitelisted cases, one AI call, CLEAR must cite a shown case whose analyst reason still
+holds), with the AI call made by the model under test, thinking ON and a 12,288-token
+window. The response adds `model_test`: the model, the AI's OWN decision before
+Python's checks, whether Python overrode it, the time the call took (load time kept
+apart) and the model's thinking.
+"""
+from app.pipeline_fastv4_4 import adjudicate_fastv4_4
+from models.adjudication import ModelTestAdjudicationResult
+
+NUM_CTX = 12288
+
+# key -> the Ollama model, its thinking setting and the label shown in reports.
+MODEL_TESTS = {
+    "qwen3-4b-thinking": dict(model="qwen3:4b-thinking-2507-q4_K_M", think=True,
+                              label="Qwen3 4B Thinking (2507)"),
+    "deepseek-r1-8b": dict(model="deepseek-r1:8b", think=True, label="DeepSeek-R1 8B"),
+    "gpt-oss-20b": dict(model="gpt-oss:20b", think="medium", label="gpt-oss 20B (medium thinking)"),
+}
+
+
+class _ModelUnderTest:
+    """Stands in for the engine's LLM inside fastv4.4: same chat_json, but the call goes
+    to the model under test and what it cost is recorded."""
+
+    def __init__(self, llm, model, think):
+        self.llm, self.model, self.think = llm, model, think
+        self.info, self.judgement, self.error = None, None, None
+
+    def chat_json(self, system, user, schema, think=None, num_ctx=None):
+        try:
+            self.judgement, self.info = self.llm.chat_json_traced(system, user, schema, model=self.model,
+                                                                  think=self.think, num_ctx=NUM_CTX)
+        except Exception as e:                                    # noqa: BLE001
+            self.error = f"{type(e).__name__}: {e}"[:300]
+            raise
+        return self.judgement
+
+
+def adjudicate_model_test(key, case, *, llm, store, history, settings) -> ModelTestAdjudicationResult:
+    spec = MODEL_TESTS[key]
+    under_test = _ModelUnderTest(llm, spec["model"], spec["think"])
+    r = adjudicate_fastv4_4(case, llm=under_test, store=store, history=history, settings=settings)
+    j, info = under_test.judgement, under_test.info or {}
+    out_s = info.get("output_s") or 0.0
+    test = dict(
+        key=key, label=spec["label"], model=spec["model"], think=spec["think"], num_ctx=NUM_CTX,
+        ai_called=under_test.judgement is not None or under_test.error is not None,
+        ai_decision=j.decision if j else None, ai_confidence=j.confidence if j else None,
+        ai_cited=list(j.cited_cases) if j else [], ai_reasoning=j.reasoning if j else None,
+        python_overrode=bool(j) and r.disposition != j.decision, error=under_test.error,
+        seconds_without_load=round((info.get("total_s") or 0.0) - (info.get("load_s") or 0.0), 2),
+        load_s=round(info.get("load_s") or 0.0, 2), prompt_tokens=info.get("prompt_tokens", 0),
+        prompt_s=round(info.get("prompt_s") or 0.0, 2), output_tokens=info.get("output_tokens", 0),
+        output_s=round(out_s, 2),
+        tokens_per_s=round(info["output_tokens"] / out_s, 1) if out_s else 0.0,
+        attempts=info.get("attempts", 0), thinking=info.get("thinking", ""))
+    return ModelTestAdjudicationResult(**r.model_dump(), model_test=test)

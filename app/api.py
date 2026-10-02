@@ -15,11 +15,13 @@ from app.pipeline_fastv4_3 import adjudicate_fastv4_3
 from app.pipeline_fastv4_4 import adjudicate_fastv4_4
 from app.pipeline_fastv4_5 import adjudicate_fastv4_5
 from app.pipeline_merged import adjudicate_merged
+from app.pipeline_model_test import MODEL_TESTS, adjudicate_model_test
 from ingest.ingest import load_rows, _parse_id
 from models.adjudication import (
     AdjudicationResult, CaseInput, FastAdjudicationResult, FastV2AdjudicationResult,
     FastV3AdjudicationResult, FastV4AdjudicationResult, FastV41AdjudicationResult, FastV42AdjudicationResult,
     FastV43AdjudicationResult, FastV44AdjudicationResult, FastV45AdjudicationResult, MatchQuality,
+    ModelTestAdjudicationResult,
     PrecedentRef,
 )
 
@@ -397,6 +399,48 @@ def adjudicate_fastv4_5_endpoint(body: CaseInput | list[CaseInput] = Body(openap
     return adjudicate_fastv4_5(body, llm=deps.llm, store=deps.store, history=deps.history,
                                settings=deps.settings)
 
+
+
+# ---- model tests: one endpoint per model, /adjudicate/modeltest/<model> --------------------
+def _model_test_one(key, case, deps):
+    try:
+        return adjudicate_model_test(key, case, llm=deps.llm, store=deps.store, history=deps.history,
+                                     settings=deps.settings)
+    except Exception as e:
+        return ModelTestAdjudicationResult(
+            id=case.id, disposition="REVIEW", confidence=0.0,
+            match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
+            rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
+            trace=["error: adjudication raised"], llm_called=False, gate="error",
+            model_test=dict(key=key, label=MODEL_TESTS[key]["label"], model=MODEL_TESTS[key]["model"],
+                            error=f"{type(e).__name__}"))
+
+
+def _model_test_endpoint(key):
+    spec = MODEL_TESTS[key]
+
+    def endpoint(body: CaseInput | list[CaseInput] = Body(openapi_examples=ADJUDICATE_EXAMPLES),
+                 x_api_key: str | None = Header(default=None), deps: Deps = Depends(get_deps)):
+        _check_api_key(x_api_key, deps)
+        if isinstance(body, list):
+            if len(body) > MAX_BATCH:
+                raise HTTPException(status_code=413,
+                                    detail=f"batch too large: {len(body)} cases > MAX_BATCH ({MAX_BATCH}); "
+                                           "split into smaller requests")
+            return [_model_test_one(key, c, deps) for c in body]
+        return _model_test_one(key, body, deps)
+
+    endpoint.__name__ = f"model_test_{key.replace('-', '_')}_endpoint"
+    endpoint.__doc__ = (f"MODEL TEST - {spec['label']} ({spec['model']}): fastv4.4 with up to 10 similar "
+                        "whitelisted cases, the AI call made by this model with thinking on (12,288-token "
+                        "window). Adds model_test: the AI's own decision before Python's checks, timings "
+                        "and the model's thinking.")
+    return endpoint
+
+
+for _key in MODEL_TESTS:
+    app.post(f"/adjudicate/modeltest/{_key}", summary=f"MODEL TEST - {MODEL_TESTS[_key]['label']}")(
+        _model_test_endpoint(_key))
 
 def _to_float(v):
     try:
