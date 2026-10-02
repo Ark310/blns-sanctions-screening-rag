@@ -153,9 +153,9 @@ _OURS_CA = dict(name="Asia Trading", country="Canada", country_note="read from t
 _PLACES_MM = {"country": ["Burma"], "state": ["Yangon Region"], "city": ["Bahan"]}
 
 
-def _c(reasons, name=1.0, listed=1.0):
-    return dict(id="X", name_score=name, listed_score=listed, reasons=reasons, past_ours="Asia Trading",
-                past_listed=["Asia Sun Trading Co Ltd"], check={"result": "not_checkable", "checks": [], "summary": "s"})
+def _c(reasons, name=1.0, listed=1.0, past_ours="Asia Trading", past_listed=("ASIA SUN TRADING CO. LTD.",)):
+    return dict(id="X", name_score=name, listed_score=listed, reasons=reasons, past_ours=past_ours,
+                past_listed=list(past_listed), check={"result": "not_checkable", "checks": [], "summary": "s"})
 
 
 def test_unchanged_names_keep_the_analysts_different_name_reason():
@@ -165,8 +165,8 @@ def test_unchanged_names_keep_the_analysts_different_name_reason():
 
 
 def test_changed_names_are_left_to_the_model():
-    verdict, lines = judge_case(_c([dict(reason="different name", detail="d", level="")], name=0.85),
-                                _OURS_CA, _PLACES_MM, "X")
+    verdict, lines = judge_case(_c([dict(reason="different name", detail="d", level="")], past_ours="Asia Traders"),
+                                _OURS_CA, _PLACES_MM, "ASIA SUN TRADING CO. LTD.")
     assert verdict == "CAN'T TELL" and "names changed since" in lines[0]
 
 
@@ -204,24 +204,25 @@ def test_no_location_on_our_side_means_the_location_reason_is_not_confirmed():
 def test_a_customer_name_holding_the_whole_listed_name_fails_the_name_reason():
     ours = dict(_OURS_CA, name="Asia Sun Trading Ltd")
     verdict, lines = judge_case(_c([dict(reason="different name", detail="d", level=""),
-                                    dict(reason="different location", detail="BC vs Burma", level="country")],
-                                   name=0.88), ours, _PLACES_MM, "ASIA SUN TRADING CO. LTD.")
-    assert verdict == "NO LONGER HOLDS" and "contains the whole listed name" in lines[0]
+                                    dict(reason="different location", detail="BC vs Burma", level="country")]),
+                                ours, _PLACES_MM, "ASIA SUN TRADING CO. LTD.")
+    assert verdict == "NO LONGER HOLDS" and "whole listed name" in lines[0]
 
 
 def test_an_unrelated_new_customer_name_is_left_to_the_model():
     ours = dict(_OURS_CA, name="Asia Trading Group Inc")
     verdict, _ = judge_case(_c([dict(reason="different name", detail="d", level=""),
                                 dict(reason="different location", detail="BC vs Singapore", level="country")],
-                               name=0.85), ours, {"country": ["Singapore"], "state": [], "city": []},
-                            "ASIA TRADING & CONSTRUCTION PTE LTD")
+                               past_listed=["ASIA TRADING & CONSTRUCTION PTE LTD"]),
+                            ours, {"country": ["Singapore"], "state": [], "city": []}, "ASIA TRADING & CONSTRUCTION PTE LTD")
     assert verdict == "CAN'T TELL"
 
 
 def test_an_open_business_reason_does_not_block_still_holds():
     verdict, _ = judge_case(_c([dict(reason="different business", detail="souvenirs vs construction", level=""),
-                                dict(reason="different location", detail="Canada vs Singapore", level="country")]),
-                            _OURS_CA, {"country": ["Singapore"], "state": [], "city": []}, "X")
+                                dict(reason="different location", detail="Canada vs Singapore", level="country")],
+                               past_ours="Asia Traders"),
+                            _OURS_CA, {"country": ["Singapore"], "state": [], "city": []}, "ASIA SUN TRADING CO. LTD.")
     assert verdict == "STILL HOLDS"
 
 
@@ -238,3 +239,27 @@ def test_v2_final_check_rejects_a_clear_citing_only_cases_that_no_longer_hold(hi
     r = _run("fast5v2-gpt-oss-20b-low", FakeLLM(_j("CLEAR")), history,
              _case(value="Maya Sharma | Kathmandu | Nepal"))
     assert (r.model_test["ai_decision"], r.disposition) == ("CLEAR", "FLAG")
+
+
+def test_a_rename_into_the_listed_name_fails_every_case():
+    ours = dict(_OURS_CA, name="Ian Carlow")
+    verdict, lines = judge_case(_c([dict(reason="different date of birth", detail="d", level="")],
+                                   past_ours="Dr Ian Carlow Inc", past_listed=["Ian Carlow"]),
+                                ours, _PLACES_MM, "Ian Carlow")
+    assert verdict == "NO LONGER HOLDS" and "whole listed name" in lines[0]
+
+
+def test_same_customer_same_listing_keeps_the_analysts_dob_and_business_points():
+    verdict, lines = judge_case(_c([dict(reason="different date of birth", detail="1963", level=""),
+                                    dict(reason="different business", detail="IT consultant", level="")],
+                                   past_ours="Wei Tang", past_listed=["Wei TANG"]),
+                                dict(_OURS_CA, name="Wei Tang", dob=""), _PLACES_MM, "Wei TANG")
+    assert verdict == "STILL HOLDS" and all("HOLDS" in x for x in lines)
+
+
+def test_a_new_dob_matching_the_listing_fails_the_dob_reason():
+    verdict, lines = judge_case(_c([dict(reason="different date of birth", detail="1963", level="")],
+                                   past_ours="Wei Tang", past_listed=["Wei TANG"]),
+                                dict(_OURS_CA, name="Wei Tang", dob="11/15/1978"), _PLACES_MM, "Wei TANG",
+                                ["1978-11-XX"])
+    assert verdict == "NO LONGER HOLDS" and "now matches the listed DOB" in lines[0]

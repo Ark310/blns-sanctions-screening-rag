@@ -13,6 +13,8 @@ case already judged, so a short think is enough. Nothing here changes any score:
   5. two one-line worked examples in the instructions;
   6. the closest cases (same customer and same listing) first.
 """
+import re
+
 from app.comparison import canonical_country
 from app.ln_parser_v2 import parse_listing as v2_parse_listing
 from app.prompts_model_test_fast import _key, our_country
@@ -66,7 +68,32 @@ def _ours(trace) -> dict:
     val = lambda f: (rows[f].input_value if f in rows and rows[f].input_value != "unknown" else "")  # noqa: E731
     country, note = our_country(trace)
     return dict(name=val("name"), country="" if country == "not given" else country, country_note=note,
-                state=val("address.state"), city=val("address.city"))
+                state=val("address.state"), city=val("address.city"), dob=val("dob"))
+
+
+def _ym(text):
+    """(year, month or None) of a date as our side or LexisNexis writes it: 11/15/1978,
+    1978-11-15, 1978-11-XX, 1978. Python's DOB scoring is not used or changed here; this only
+    tells the model whether an analyst's 'different DOB' reason is still true."""
+    s = str(text or "").strip()
+    m = re.match(r"^(\d{4})(?:[-/.](\d{1,2}|XX))?", s, re.I)
+    if m:
+        return int(m.group(1)), (int(m.group(2)) if m.group(2) and m.group(2).isdigit() else None)
+    m = re.match(r"^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$", s)
+    if m:                                       # month / day / year, as our side writes it
+        return int(m.group(3)), int(m.group(1))
+    return None
+
+
+def _dob_check(ours_dob, listed_dobs):
+    mine = _ym(ours_dob)
+    theirs = [(d, _ym(d)) for d in listed_dobs if _ym(d)]
+    if not mine or not theirs:
+        return None
+    for d, (y, mo) in theirs:
+        if y == mine[0] and (mo is None or mine[1] is None or mo == mine[1]):
+            return "FAILS", f"our DOB {ours_dob} now matches the listed DOB {d}"
+    return "HOLDS", f"DOB still different: ours {ours_dob} / listed {', '.join(d for d, _ in theirs)}"
 
 
 def _location_check(level, ours, places) -> tuple[str, str]:
@@ -93,7 +120,7 @@ def _location_check(level, ours, places) -> tuple[str, str]:
 # Legal forms and joining words left out when asking whether our customer's name now holds
 # the whole listed name ("Asia Sun Trading Ltd" vs "ASIA SUN TRADING CO. LTD.").
 _LEGAL_WORDS = {"co", "ltd", "limited", "company", "inc", "incorporated", "corp", "corporation", "pte", "llc",
-                "plc", "sa", "gmbh", "the", "and", "of", "group", "holdings"}
+                "plc", "sa", "gmbh", "the", "and", "of"}
 
 
 def _words(name) -> set[str]:
@@ -106,11 +133,17 @@ def holds_whole_listed_name(ours_name, listed_name) -> bool:
     return bool(listed) and listed <= _words(ours_name)
 
 
+def names_unchanged_since(c, ours_name, now_listed) -> bool:
+    """Our customer's name and the listed name have the same words as when the case was cleared."""
+    return (_words(ours_name) == _words(c.get("past_ours") or "") and bool(_words(ours_name))
+            and any(_words(now_listed) == _words(p) for p in (c.get("past_listed") or [])))
+
+
 # Reasons Python checks; a case is STILL HOLDS only when every one of these HOLDS.
 _KEY_REASONS = ("different name", "different location", "different date of birth", "deceased")
 
 
-def judge_case(c, ours, places, now_listed) -> tuple[str, list[str]]:
+def judge_case(c, ours, places, now_listed, listed_dobs=()) -> tuple[str, list[str]]:
     """(verdict, [reason line ...]) for one past case, from the reasons the AI read from its
     note when it was loaded (falls back to Python's phrase check when the note was never read)."""
     if c.get("reasons") is None:
@@ -118,7 +151,15 @@ def judge_case(c, ours, places, now_listed) -> tuple[str, list[str]]:
         verdict = {"holds": "STILL HOLDS", "fails": "NO LONGER HOLDS"}.get(c["check"]["result"], "CAN'T TELL")
         return verdict, [summary]
     lines, results = [], []
-    names_unchanged = c["name_score"] >= 0.95 and c["listed_score"] >= 0.95
+    # Unchanged = the same words in both names as when the analyst cleared it (legal forms and
+    # punctuation ignored). Decided on the words, not on the name score.
+    names_unchanged = names_unchanged_since(c, ours["name"], now_listed)
+    became_listed = _words(ours["name"]) == _words(now_listed) or (
+        holds_whole_listed_name(ours["name"], now_listed)
+        and not holds_whole_listed_name(c.get("past_ours") or "", now_listed))
+    if not names_unchanged and became_listed:
+        return "NO LONGER HOLDS", [f"our customer's name changed from {c.get('past_ours') or '?'} to {ours['name']}, "
+                                   f"which is the whole listed name {now_listed} - FAILS"]
     for r in c["reasons"]:
         kind, level, detail = r.get("reason"), r.get("level") or "", r.get("detail") or ""
         if kind == "different name":
@@ -134,10 +175,22 @@ def judge_case(c, ours, places, now_listed) -> tuple[str, list[str]]:
                                           f"listed {now_listed}")
         elif kind == "different location":
             res, why = _location_check(level, ours, places)
-        elif kind in ("different date of birth", "deceased"):
+        elif kind == "different date of birth":
+            checked = _dob_check(ours.get("dob"), listed_dobs)
+            if checked:
+                res, why = checked
+            elif names_unchanged:
+                res, why = "HOLDS", ("same customer and same listing as when cleared - the analyst's DOB comparison "
+                                     "is about this customer and still applies (no new DOB on this alert)")
+            else:
+                res, why = "CAN'T TELL", "no date of birth to compare on this alert"
+        elif kind == "deceased":
             hit = next((x for x in c["check"]["checks"] if x["reason"].startswith(kind)), None)
             res = {"holds": "HOLDS", "fails": "FAILS"}.get(hit["result"], "CAN'T TELL") if hit else "CAN'T TELL"
             why = hit["detail"] if hit else "not checkable"
+        elif names_unchanged:
+            res, why = "HOLDS", ("same customer and same listing as when cleared - the analyst's point is about "
+                                 "this customer and still applies")
         else:
             res, why = "CAN'T TELL", "Python has no field for this"
         results.append((kind, res))
@@ -154,7 +207,8 @@ def judge_case(c, ours, places, now_listed) -> tuple[str, list[str]]:
 
 def fast_v2_prompt(case, trace, cases) -> tuple[str, str]:
     ours, places = _ours(trace), listing_places(case, trace)
-    now_listed = case.xml_entity_name or "?"
+    parsed_listing = v2_parse_listing(case.xml_listing or "")
+    now_listed = case.xml_entity_name or parsed_listing["name"] or "?"
     country_line = (f"- Country: ours {ours['country'] or 'not given'}"
                     f"{' (' + ours['country_note'] + ')' if ours['country_note'] else ''} | listed "
                     f"{', '.join(places['country']) or 'unknown'}")
@@ -162,11 +216,14 @@ def fast_v2_prompt(case, trace, cases) -> tuple[str, str]:
              f"- Province/state: ours {ours['state'] or 'not given'} | listed {', '.join(places['state']) or 'unknown'}",
              f"- City: ours {ours['city'] or 'not given'} | listed {', '.join(places['city']) or 'unknown'}",
              country_line]
+    if ours["dob"] or parsed_listing["dobs"]:
+        facts.append(f"- Date of birth: ours {ours['dob'] or 'not given'} | listed "
+                     f"{', '.join(parsed_listing['dobs']) or 'unknown'}")
     if ours["country_note"].startswith("CONTRADICTION"):          # (decided by Python before any AI call)
         facts.append(f"- OUR SIDE CONTRADICTS ITSELF: {ours['country_note'][len('CONTRADICTION: '):]}")
     blocks = []
     for c in sorted(cases, key=lambda c: (not (c["name_score"] >= 0.95 and c["listed_score"] >= 0.95), c["id"])):
-        verdict, lines = judge_case(c, ours, places, now_listed)
+        verdict, lines = judge_case(c, ours, places, now_listed, parsed_listing["dobs"])
         c["v2_verdict"] = verdict                          # read back by the pipeline's final check
         blocks.append(f"[{c['id']}] {verdict} ({c['relation']})\n" + "\n".join(f"   - {x}" for x in lines))
     user = "NEW HIT\n" + "\n".join(facts) + "\n\nPAST CLEARED HITS\n" + "\n".join(blocks)
