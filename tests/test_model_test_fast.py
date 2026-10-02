@@ -1,0 +1,145 @@
+"""FAST model tests (/adjudicate/modeltest/fast5-<model>): at most 5 cases, the compact
+prompt, a 4,096-token window, short thinking. Fakes only; a temporary SQLite history."""
+from dataclasses import dataclass
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api import app
+from app.comparison import build_comparison_trace
+from app.config import Settings
+from app.deps import get_deps
+from app.pipeline import parse_case
+from app.pipeline_model_test_fast import FAST_TESTS, MAX_CASES, NUM_CTX, adjudicate_fast_model_test
+from app.prompts_model_test_fast import FAST_SYSTEM, our_country
+from models.adjudication import CaseInput
+from models.schemas import CaseRecord
+from rag.history import HistoryStore
+
+LISTING = "Listed Name: Maya Sharma  Country: Nepal  City: Kathmandu  "
+
+
+class FakeLLM:
+    def __init__(self, out=None, error=None):
+        self.out, self.error, self.calls = out, error, []
+
+    def chat_json_traced(self, system, user, schema, model=None, think=None, num_ctx=None, timeout=None):
+        self.calls.append(dict(system=system, user=user, model=model, think=think, num_ctx=num_ctx))
+        if self.error:
+            raise self.error
+        return schema.model_validate(self.out), dict(
+            model=model, load_s=0.5, prompt_tokens=900, prompt_s=0.2, output_tokens=60, output_s=2.0,
+            total_s=3.0, thinking="short", attempts=1)
+
+
+class FakeStore:
+    class _E:
+        model = "fake"
+
+        def embed(self, texts):
+            return [[0.1] for _ in texts]
+
+    embedder = _E()
+
+    def query_embedding(self, emb, k, where=None):
+        return []
+
+
+@pytest.fixture
+def history(tmp_path):
+    h = HistoryStore(str(tmp_path / "h.db"))
+    for i in range(8):
+        cid = f"W{i}"
+        h.upsert([CaseRecord(id=cid, document="Screened party: MAYA SHARMA, NEPAL.",
+                             metadata={"verdict": "likely_not_match", "remarks": "NOT A MATCH, DIFFERENT LOCATION",
+                                       "listed_name": "Maya Sharma"})],
+                 names={cid: "MAYA SHARMA"},
+                 alerts={cid: dict(search_fields="Name,Country", search_fields_value="MAYA SHARMA,NEPAL",
+                                   entity_name="Maya Sharma", best_name=None, full_name=None, listing=LISTING,
+                                   file_date=None)})
+    return h
+
+
+def _case(fields="Name, City, Country", value="Maya Sharma | Pokhara | Nepal"):
+    return CaseInput(id="NEW", search_fields=fields, search_fields_value=value, xml_entity_name="Maya Sharma",
+                     xml_listing=LISTING)
+
+
+def _j(decision="CLEAR"):
+    return {"decision": decision, "cited_cases": ["W0"], "confidence": 0.9, "reasoning": "r"}
+
+
+def _run(key, llm, history, case=None):
+    return adjudicate_fast_model_test(key, case or _case(), llm=llm, store=FakeStore(), history=history,
+                                      settings=Settings(_env_file=None))
+
+
+@pytest.mark.parametrize("key", list(FAST_TESTS))
+def test_at_most_five_cases_and_the_small_window(history, key):
+    llm = FakeLLM(_j())
+    r = _run(key, llm, history)
+    call = llm.calls[0]
+    assert len(r.similar_whitelisted) == MAX_CASES == 5
+    assert (call["model"], call["think"], call["num_ctx"]) == (FAST_TESTS[key]["model"], FAST_TESTS[key]["think"],
+                                                               NUM_CTX)
+    assert call["system"] == FAST_SYSTEM and call["user"].count("[W") == 5
+    assert r.model_test["seconds_without_load"] == 2.5 and r.model_test["prompt"] == "fast compact"
+
+
+def test_the_two_fast_setups():
+    assert FAST_TESTS["fast5-gpt-oss-20b-low"]["model"] == "gpt-oss:20b"
+    assert FAST_TESTS["fast5-gpt-oss-20b-low"]["think"] == "low"
+    assert FAST_TESTS["fast5-qwen3-8b-nothink"]["model"] == "qwen3:8b"
+    assert FAST_TESTS["fast5-qwen3-8b-nothink"]["think"] is False
+
+
+def _trace(fields, value):
+    c = _case(fields, value)
+    return build_comparison_trace(c, parse_case(c))
+
+
+def test_our_country_is_read_from_the_province_when_the_field_is_empty():
+    country, note = our_country(_trace("Name, City, Province", "Asia Trading | Burnaby | British Columbia"))
+    assert country == "Canada" and "province" in note
+
+
+def test_a_country_field_that_disagrees_with_the_province_is_a_contradiction():
+    country, note = our_country(_trace("Name, City, Province, Country", "Asia Trading | Burnaby | British Columbia | Burma"))
+    assert country == "Burma" and note.startswith("CONTRADICTION")
+
+
+def test_a_matching_country_field_is_no_contradiction():
+    assert our_country(_trace("Name, Province, Country", "Asia Trading | BC | Canada")) == ("Canada", "")
+
+
+def test_the_ai_decision_is_kept_when_python_overrides_it(history):
+    # the location now matches (Kathmandu), so 'different location' fails -> a CLEAR becomes FLAG
+    r = _run("fast5-qwen3-8b-nothink", FakeLLM(_j("CLEAR")), history,
+             _case(value="Maya Sharma | Kathmandu | Nepal"))
+    assert (r.model_test["ai_decision"], r.disposition, r.model_test["python_overrode"]) == ("CLEAR", "FLAG", True)
+
+
+def test_a_failed_call_is_reported(history):
+    r = _run("fast5-gpt-oss-20b-low", FakeLLM(error=RuntimeError("boom")), history)
+    assert r.rule_applied == "ai_error" and "boom" in r.model_test["error"]
+
+
+@dataclass
+class _Deps:
+    settings: object
+    llm: object
+    store: object
+    history: object
+
+
+@pytest.mark.parametrize("key", list(FAST_TESTS))
+def test_one_endpoint_per_fast_setup(history, key):
+    app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(_j("FLAG")), FakeStore(),
+                                                       history)
+    try:
+        body = {"id": "A1", "search_fields": "Name, City, Country", "search_fields_value": "Maya Sharma | Pokhara | Nepal",
+                "xml_entity_name": "Maya Sharma", "xml_listing": LISTING}
+        j = TestClient(app).post(f"/adjudicate/modeltest/{key}", json=body).json()
+        assert j["model_test"]["label"] == FAST_TESTS[key]["label"] and j["disposition"] == "FLAG"
+    finally:
+        app.dependency_overrides.clear()
