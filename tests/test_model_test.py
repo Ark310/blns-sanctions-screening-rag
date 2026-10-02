@@ -77,8 +77,10 @@ def test_each_model_is_called_with_thinking_on_and_the_large_window(history, key
     assert r.model_test["model"] == MODEL_TESTS[key]["model"]
 
 
-def test_gpt_oss_uses_medium_thinking():
+def test_gpt_oss_is_tested_at_medium_and_high_thinking():
     assert MODEL_TESTS["gpt-oss-20b"]["think"] == "medium"
+    assert MODEL_TESTS["gpt-oss-20b-high"] == dict(model="gpt-oss:20b", think="high",
+                                                   label="gpt-oss 20B (high thinking)")
 
 
 def test_the_ai_decision_is_reported_before_python_overrides_it(history):

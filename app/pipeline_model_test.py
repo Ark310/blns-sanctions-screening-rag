@@ -21,6 +21,7 @@ MODEL_TESTS = {
                               label="Qwen3 4B Thinking (2507)"),
     "deepseek-r1-8b": dict(model="deepseek-r1:8b", think=True, label="DeepSeek-R1 8B"),
     "gpt-oss-20b": dict(model="gpt-oss:20b", think="medium", label="gpt-oss 20B (medium thinking)"),
+    "gpt-oss-20b-high": dict(model="gpt-oss:20b", think="high", label="gpt-oss 20B (high thinking)"),
 }
 
 
