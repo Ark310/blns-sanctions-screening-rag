@@ -42,6 +42,21 @@ FAST_V2_SYSTEM = (
 )
 
 
+# Alternate names of the same country that the shared country list does not join. Used only in
+# this endpoint's location check (the shared matching table is unchanged).
+_SAME_COUNTRY = {"burma": "myanmar", "ivory coast": "cote d'ivoire", "cote divoire": "cote d'ivoire",
+                 "czechia": "czech republic", "swaziland": "eswatini", "macedonia": "north macedonia",
+                 "turkey": "turkiye", "holland": "netherlands", "the netherlands": "netherlands",
+                 "east timor": "timor-leste", "cape verde": "cabo verde", "republic of china": "taiwan"}
+
+
+def same_country(a, b) -> bool:
+    def canon(x):
+        c = canonical_country(x)
+        return _SAME_COUNTRY.get(c, _SAME_COUNTRY.get(_key(x), c))
+    return bool(a and b) and canon(a) == canon(b)
+
+
 def _norm(text) -> str:
     return _key(text).replace(",", " ")
 
@@ -102,7 +117,7 @@ def _location_check(level, ours, places) -> tuple[str, str]:
     level = level or "country"
     if level == "country":
         mine, theirs = ours["country"], places["country"]
-        same = lambda a, b: canonical_country(a) == canonical_country(b)          # noqa: E731
+        same = same_country
     else:
         mine, theirs = ours["state" if level == "state" else "city"], places["state" if level == "state" else "city"]
         same = lambda a, b: _norm(a) == _norm(b) or _norm(a) in _norm(b) or _norm(b) in _norm(a)  # noqa: E731

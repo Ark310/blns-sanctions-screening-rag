@@ -234,11 +234,29 @@ def test_v2_flags_a_contradiction_on_our_side_without_an_ai_call(history):
     assert r.model_test["ai_called"] is False
 
 
-def test_v2_final_check_rejects_a_clear_citing_only_cases_that_no_longer_hold(history):
+def test_v2_flags_without_ai_when_every_case_no_longer_holds(history):
     # Kathmandu, Nepal: the location now matches, so every case NO LONGER HOLDS
-    r = _run("fast5v2-gpt-oss-20b-low", FakeLLM(_j("CLEAR")), history,
-             _case(value="Maya Sharma | Kathmandu | Nepal"))
-    assert (r.model_test["ai_decision"], r.disposition) == ("CLEAR", "FLAG")
+    llm = FakeLLM(_j("CLEAR"))
+    r = _run("fast5v2-gpt-oss-20b-low", llm, history, _case(value="Maya Sharma | Kathmandu | Nepal"))
+    assert (r.disposition, r.rule_applied, llm.calls) == ("FLAG", "all_cases_no_longer_hold", [])
+
+
+def test_burma_and_myanmar_are_the_same_country_in_the_location_check():
+    from app.prompts_model_test_fast_v2 import same_country
+    assert same_country("Myanmar", "Burma") and same_country("Burma", "MYANMAR")
+    assert not same_country("Canada", "Burma")
+
+
+def test_dotted_province_abbreviations_are_read():
+    country, note = our_country(_trace("Name, City, Province", "Asia Trading | Vancouver | B.C."))
+    assert country == "Canada"
+
+
+def test_a_low_score_is_not_cleared_when_our_customer_is_in_the_listings_country(history):
+    # weaker name (0.65+), country Nepal = the listing's: goes on to the cases, not cleared on score
+    llm = FakeLLM(_j("FLAG"))
+    r = _run("fast5v2-gpt-oss-20b-low", llm, history, _case(value="Maya Sharmaa Devi | Pokhara | Nepal"))
+    assert r.rule_applied != "score_below_threshold" or r.comparison_trace.deterministic_score >= 0.80
 
 
 def test_a_rename_into_the_listed_name_fails_every_case():

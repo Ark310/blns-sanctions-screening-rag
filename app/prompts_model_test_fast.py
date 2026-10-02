@@ -52,7 +52,8 @@ def our_country(trace) -> tuple[str, str]:
     field = rows["address.country"].input_value if "address.country" in rows else ""
     field = "" if field == "unknown" else field
     province = rows["address.state"].input_value if "address.state" in rows else ""
-    from_province = PROVINCE_COUNTRY.get(_key(province), "")
+    # "B.C." / "b.c" read as BC as well as "British Columbia"
+    from_province = PROVINCE_COUNTRY.get(_key(province), "") or PROVINCE_COUNTRY.get(_key(province.replace(".", "")), "")
     if field and from_province and _SAME_COUNTRY.get(_key(field), _key(field)) != _key(from_province):
         return field, (f"CONTRADICTION: the country field says {field} but the province {province} is in "
                        f"{from_province}")

@@ -16,11 +16,14 @@ from app.pipeline_fastv4_3 import REPEAT_CONFIDENCE, WHITELISTED, reasons_not_ho
 from app.pipeline_fastv4_4 import _public, similar_whitelisted_or
 from app.pipeline_model_test import TIMEOUT_S
 from app.prompts_model_test_fast import fast_prompt, our_country
-from app.prompts_model_test_fast_v2 import fast_v2_prompt
+from app.prompts_model_test_fast_v2 import fast_v2_prompt, listing_places, same_country
 from models.adjudication import MatchQuality, ModelTestAdjudicationResult, V43Judgement
 from rag.history import fingerprint_of_case, name_from_search_fields
 
 MAX_CASES = 5
+# v2: below the 0.80 score, an alert is still not cleared on score when our customer is in the
+# listing's country and the name (or alias) scores at least this.
+SAME_COUNTRY_NAME_FLOOR = 0.65
 NUM_CTX = 4096
 
 FAST_TESTS = {
@@ -79,16 +82,28 @@ def adjudicate_fast_model_test(key, case, *, llm, store, history, settings) -> M
         return result("CLEAR", REPEAT_CONFIDENCE, "exact_repeat_whitelisted",
                       f"Exact match to previously whitelisted alert(s) {', '.join(ids)}.", cited=ids)
     trace.append(f"score: {score:.2f}")
-    if score < 0.80:
+    v2 = spec.get("build") is fast_v2_prompt
+    held_back = False
+    if score < 0.80 and v2:
+        # Do not clear on score alone when our customer is in the listing's own country and the name is
+        # at least partly similar: a low name score is not enough to clear that (name scoring unchanged).
+        mine = our_country(comparison)[0]
+        name_pts = max((r.score_contribution for r in comparison.comparisons if r.field in ("name", "alias")),
+                       default=0.0)
+        if name_pts >= SAME_COUNTRY_NAME_FLOOR and any(same_country(mine, c)
+                                                       for c in listing_places(case, comparison)["country"]):
+            held_back = True
+            trace.append(f"score {score:.2f} < 0.80 but our country ({mine}) is the listing's - not cleared on score")
+    if score < 0.80 and not held_back:
         return result("CLEAR", auto_clear_confidence(score), "score_below_threshold", explain_score(comparison))
 
     cases = _with_past_names(similar_whitelisted_or(case, parsed, comparison, store, history)[:MAX_CASES], history)
     if not cases:
         return result("REVIEW", 0.0, "no_similar_whitelisted",
                       f"Score {score:.2f} is at or above 0.80 and no past whitelisted alert is similar.")
-    py_text = (f"Score {score:.2f} (>= 0.80). {len(cases)} similar past whitelisted alert(s): " +
+    py_text = (f"Score {score:.2f} ({'below 0.80, but our customer is in the listing' + chr(39) + 's country' if held_back else '>= 0.80'}). "
+               f"{len(cases)} similar past whitelisted alert(s): " +
                "; ".join(f"{c['id']} ({c['relation']})" for c in cases) + ".")
-    v2 = spec.get("build") is fast_v2_prompt
     contradiction = our_country(comparison)[1]
     if v2 and contradiction.startswith("CONTRADICTION"):
         # Our own data disagrees with itself: no past clearance can be relied on until a human
@@ -96,9 +111,15 @@ def adjudicate_fast_model_test(key, case, *, llm, store, history, settings) -> M
         return result("FLAG", 0.95, "our_side_contradicts_itself",
                       py_text + f" {contradiction[len('CONTRADICTION: '):].capitalize()} - our side contradicts "
                       "itself, so a human resolves it before any past clearance is relied on.", cases=cases)
-    test["ai_called"] = True
     system, user = spec.get("build", fast_prompt)(case, comparison, cases)
     test["prompt_text"] = user
+    if v2 and all(c.get("v2_verdict") == "NO LONGER HOLDS" for c in cases):
+        # Every past clearance has a reason that is no longer true for this alert - nothing left for the
+        # model to weigh. Decided here, every time - no AI call.
+        return result("FLAG", 0.95, "all_cases_no_longer_hold",
+                      py_text + " Every similar past clearance NO LONGER HOLDS for this alert (a key fact changed), "
+                      "so a human confirms.", cases=cases)
+    test["ai_called"] = True
     try:
         j, info = llm.chat_json_traced(system, user, V43Judgement, model=spec["model"],
                                        think=spec["think"], num_ctx=NUM_CTX, timeout=TIMEOUT_S)
