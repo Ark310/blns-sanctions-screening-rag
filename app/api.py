@@ -16,6 +16,7 @@ from app.pipeline_fastv4_4 import adjudicate_fastv4_4
 from app.pipeline_fastv4_5 import adjudicate_fastv4_5
 from app.pipeline_merged import adjudicate_merged
 from app.pipeline_model_test import MODEL_TESTS, adjudicate_model_test
+from app.pipeline_model_test_fast import FAST_TESTS, adjudicate_fast_model_test
 from ingest.ingest import load_rows, _parse_id
 from models.adjudication import (
     AdjudicationResult, CaseInput, FastAdjudicationResult, FastV2AdjudicationResult,
@@ -403,21 +404,24 @@ def adjudicate_fastv4_5_endpoint(body: CaseInput | list[CaseInput] = Body(openap
 
 # ---- model tests: one endpoint per model, /adjudicate/modeltest/<model> --------------------
 def _model_test_one(key, case, deps):
+    run = adjudicate_fast_model_test if key in FAST_TESTS else adjudicate_model_test
     try:
-        return adjudicate_model_test(key, case, llm=deps.llm, store=deps.store, history=deps.history,
-                                     settings=deps.settings)
+        return run(key, case, llm=deps.llm, store=deps.store, history=deps.history, settings=deps.settings)
     except Exception as e:
         return ModelTestAdjudicationResult(
             id=case.id, disposition="REVIEW", confidence=0.0,
             match_quality=MatchQuality(level="Low", is_match=False, rationale="adjudication error"),
             rationale=f"Adjudication failed for this case ({type(e).__name__}); routed to human review.",
             trace=["error: adjudication raised"], llm_called=False, gate="error",
-            model_test=dict(key=key, label=MODEL_TESTS[key]["label"], model=MODEL_TESTS[key]["model"],
+            model_test=dict(key=key, label=_TESTS[key]["label"], model=_TESTS[key]["model"],
                             error=f"{type(e).__name__}"))
 
 
+_TESTS = {**MODEL_TESTS, **FAST_TESTS}
+
+
 def _model_test_endpoint(key):
-    spec = MODEL_TESTS[key]
+    spec = _TESTS[key]
 
     def endpoint(body: CaseInput | list[CaseInput] = Body(openapi_examples=ADJUDICATE_EXAMPLES),
                  x_api_key: str | None = Header(default=None), deps: Deps = Depends(get_deps)):
@@ -431,15 +435,18 @@ def _model_test_endpoint(key):
         return _model_test_one(key, body, deps)
 
     endpoint.__name__ = f"model_test_{key.replace('-', '_')}_endpoint"
-    endpoint.__doc__ = (f"MODEL TEST - {spec['label']} ({spec['model']}): fastv4.4 with up to 10 similar "
-                        "whitelisted cases, the AI call made by this model with thinking on (12,288-token "
-                        "window). Adds model_test: the AI's own decision before Python's checks, timings "
-                        "and the model's thinking.")
+    endpoint.__doc__ = (
+        f"MODEL TEST - {spec['label']} ({spec['model']}): fastv4.4 with up to 5 similar whitelisted cases, "
+        "the compact prompt and a 4,096-token window, aiming at about 5 s per AI call."
+        if key in FAST_TESTS else
+        f"MODEL TEST - {spec['label']} ({spec['model']}): fastv4.4 with up to 10 similar whitelisted cases, the "
+        "AI call made by this model with thinking on (12,288-token window).") + (
+        " Adds model_test: the AI's own decision before Python's checks, timings and the model's thinking.")
     return endpoint
 
 
-for _key in MODEL_TESTS:
-    app.post(f"/adjudicate/modeltest/{_key}", summary=f"MODEL TEST - {MODEL_TESTS[_key]['label']}")(
+for _key in _TESTS:
+    app.post(f"/adjudicate/modeltest/{_key}", summary=f"MODEL TEST - {_TESTS[_key]['label']}")(
         _model_test_endpoint(_key))
 
 def _to_float(v):
