@@ -16,8 +16,9 @@ from app.pipeline_fastv4_3 import REPEAT_CONFIDENCE, WHITELISTED, reasons_not_ho
 from app.pipeline_fastv4_4 import _public, similar_whitelisted_or
 from app.pipeline_model_test import TIMEOUT_S
 from app.prompts_model_test_fast import fast_prompt
+from app.prompts_model_test_fast_v2 import fast_v2_prompt
 from models.adjudication import MatchQuality, ModelTestAdjudicationResult, V43Judgement
-from rag.history import fingerprint_of_case
+from rag.history import fingerprint_of_case, name_from_search_fields
 
 MAX_CASES = 5
 NUM_CTX = 4096
@@ -27,7 +28,23 @@ FAST_TESTS = {
                                   label="FAST 5 cases - gpt-oss 20B (low thinking), compact prompt"),
     "fast5-qwen3-8b-nothink": dict(model="qwen3:8b", think=False,
                                    label="FAST 5 cases - Qwen3 8B (thinking off), compact prompt"),
+    # v2: Python hands the model each case already judged (app/prompts_model_test_fast_v2.py).
+    "fast5v2-gpt-oss-20b-low": dict(model="gpt-oss:20b", think="low", prompt="fast compact v2",
+                                    build=fast_v2_prompt,
+                                    label="FAST v2 5 cases - gpt-oss 20B (low thinking), pre-judged cases"),
 }
+
+
+def _with_past_names(cases, history):
+    """Each case also carries the names at the time it was cleared and the reasons the AI read
+    from its note (None when the note was never read) - used by the v2 prompt."""
+    for c in cases:
+        payload = history.alert_payload(c["id"]) or {}
+        c["past_ours"] = name_from_search_fields(payload.get("search_fields"), payload.get("search_fields_value"))
+        c["past_listed"] = [n for n in (payload.get("entity_name"), payload.get("best_name"), payload.get("full_name"))
+                            if n]
+        c["reasons"] = history.note_reasons(c["id"], c["remarks"] or "")
+    return cases
 
 
 def adjudicate_fast_model_test(key, case, *, llm, store, history, settings) -> ModelTestAdjudicationResult:
@@ -38,7 +55,7 @@ def adjudicate_fast_model_test(key, case, *, llm, store, history, settings) -> M
     score = comparison.deterministic_score
     agreeing, differing = _field_lists(comparison)
     test = dict(key=key, label=spec["label"], model=spec["model"], think=spec["think"], num_ctx=NUM_CTX,
-                prompt="fast compact", max_cases=MAX_CASES, ai_called=False, ai_decision=None, ai_confidence=None,
+                prompt=spec.get("prompt", "fast compact"), max_cases=MAX_CASES, prompt_text="", ai_called=False, ai_decision=None, ai_confidence=None,
                 ai_cited=[], ai_reasoning=None, python_overrode=False, error=None, seconds_without_load=0.0,
                 load_s=0.0, prompt_tokens=0, prompt_s=0.0, output_tokens=0, output_s=0.0, writing_s=0.0,
                 attempts=0, thinking="", thinking_words=0)
@@ -65,15 +82,17 @@ def adjudicate_fast_model_test(key, case, *, llm, store, history, settings) -> M
     if score < 0.80:
         return result("CLEAR", auto_clear_confidence(score), "score_below_threshold", explain_score(comparison))
 
-    cases = similar_whitelisted_or(case, parsed, comparison, store, history)[:MAX_CASES]
+    cases = _with_past_names(similar_whitelisted_or(case, parsed, comparison, store, history)[:MAX_CASES], history)
     if not cases:
         return result("REVIEW", 0.0, "no_similar_whitelisted",
                       f"Score {score:.2f} is at or above 0.80 and no past whitelisted alert is similar.")
     py_text = (f"Score {score:.2f} (>= 0.80). {len(cases)} similar past whitelisted alert(s): " +
                "; ".join(f"{c['id']} ({c['relation']})" for c in cases) + ".")
     test["ai_called"] = True
+    system, user = spec.get("build", fast_prompt)(case, comparison, cases)
+    test["prompt_text"] = user
     try:
-        j, info = llm.chat_json_traced(*fast_prompt(case, comparison, cases), V43Judgement, model=spec["model"],
+        j, info = llm.chat_json_traced(system, user, V43Judgement, model=spec["model"],
                                        think=spec["think"], num_ctx=NUM_CTX, timeout=TIMEOUT_S)
     except Exception as e:                                        # noqa: BLE001
         test["error"] = f"{type(e).__name__}: {e}"[:300]

@@ -82,8 +82,9 @@ def test_at_most_five_cases_and_the_small_window(history, key):
     assert len(r.similar_whitelisted) == MAX_CASES == 5
     assert (call["model"], call["think"], call["num_ctx"]) == (FAST_TESTS[key]["model"], FAST_TESTS[key]["think"],
                                                                NUM_CTX)
-    assert call["system"] == FAST_SYSTEM and call["user"].count("[W") == 5
-    assert r.model_test["seconds_without_load"] == 2.5 and r.model_test["prompt"] == "fast compact"
+    from app.prompts_model_test_fast_v2 import FAST_V2_SYSTEM
+    assert call["system"] == (FAST_V2_SYSTEM if "fast5v2" in key else FAST_SYSTEM)
+    assert call["user"].count("[W") == 5 and r.model_test["seconds_without_load"] == 2.5
 
 
 def test_the_two_fast_setups():
@@ -143,3 +144,50 @@ def test_one_endpoint_per_fast_setup(history, key):
         assert j["model_test"]["label"] == FAST_TESTS[key]["label"] and j["disposition"] == "FLAG"
     finally:
         app.dependency_overrides.clear()
+
+
+# --- v2: cases handed to the model already judged -----------------------------------------
+from app.prompts_model_test_fast_v2 import FAST_V2_SYSTEM, judge_case  # noqa: E402
+
+_OURS_CA = dict(name="Asia Trading", country="Canada", country_note="read from the province", state="BC", city="Burnaby")
+_PLACES_MM = {"country": ["Burma"], "state": ["Yangon Region"], "city": ["Bahan"]}
+
+
+def _c(reasons, name=1.0, listed=1.0):
+    return dict(id="X", name_score=name, listed_score=listed, reasons=reasons, past_ours="Asia Trading",
+                past_listed=["Asia Sun Trading Co Ltd"], check={"result": "not_checkable", "checks": [], "summary": "s"})
+
+
+def test_unchanged_names_keep_the_analysts_different_name_reason():
+    verdict, lines = judge_case(_c([dict(reason="different name", detail="names differ", level="")]),
+                                _OURS_CA, _PLACES_MM, "ASIA SUN TRADING CO. LTD.")
+    assert verdict == "STILL HOLDS" and "same names the analyst already judged different" in lines[0]
+
+
+def test_changed_names_are_left_to_the_model():
+    verdict, lines = judge_case(_c([dict(reason="different name", detail="d", level="")], name=0.85),
+                                _OURS_CA, _PLACES_MM, "X")
+    assert verdict == "CAN'T TELL" and "names changed since" in lines[0]
+
+
+def test_a_country_reason_fails_when_our_customer_is_now_in_the_listings_country():
+    ours = dict(_OURS_CA, country="Burma", country_note="")
+    verdict, _ = judge_case(_c([dict(reason="different name", detail="d", level=""),
+                                dict(reason="different location", detail="BC vs Burma", level="country")]),
+                            ours, _PLACES_MM, "X")
+    assert verdict == "NO LONGER HOLDS"
+
+
+def test_a_contradiction_on_our_side_makes_a_location_case_undecidable():
+    ours = dict(_OURS_CA, country="Burma", country_note="CONTRADICTION: BC is in Canada")
+    verdict, lines = judge_case(_c([dict(reason="different name", detail="d", level=""),
+                                    dict(reason="different location", detail="BC vs Burma", level="country")]),
+                                ours, _PLACES_MM, "X")
+    assert verdict == "CAN'T TELL" and "contradicts" in lines[1]
+
+
+def test_v2_endpoint_uses_its_own_prompt(history):
+    llm = FakeLLM(_j())
+    r = _run("fast5v2-gpt-oss-20b-low", llm, history)
+    assert llm.calls[0]["system"] == FAST_V2_SYSTEM and r.model_test["prompt"] == "fast compact v2"
+    assert "PAST CLEARED HITS" in r.model_test["prompt_text"]
