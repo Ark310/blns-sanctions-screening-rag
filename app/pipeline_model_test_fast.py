@@ -15,7 +15,7 @@ from app.pipeline_fastv2 import _field_lists, auto_clear_confidence, explain_sco
 from app.pipeline_fastv4_3 import REPEAT_CONFIDENCE, WHITELISTED, reasons_not_holding
 from app.pipeline_fastv4_4 import _public, similar_whitelisted_or
 from app.pipeline_model_test import TIMEOUT_S
-from app.prompts_model_test_fast import fast_prompt
+from app.prompts_model_test_fast import fast_prompt, our_country
 from app.prompts_model_test_fast_v2 import fast_v2_prompt
 from models.adjudication import MatchQuality, ModelTestAdjudicationResult, V43Judgement
 from rag.history import fingerprint_of_case, name_from_search_fields
@@ -88,6 +88,14 @@ def adjudicate_fast_model_test(key, case, *, llm, store, history, settings) -> M
                       f"Score {score:.2f} is at or above 0.80 and no past whitelisted alert is similar.")
     py_text = (f"Score {score:.2f} (>= 0.80). {len(cases)} similar past whitelisted alert(s): " +
                "; ".join(f"{c['id']} ({c['relation']})" for c in cases) + ".")
+    v2 = spec.get("build") is fast_v2_prompt
+    contradiction = our_country(comparison)[1]
+    if v2 and contradiction.startswith("CONTRADICTION"):
+        # Our own data disagrees with itself: no past clearance can be relied on until a human
+        # resolves it. Decided here, every time - no AI call.
+        return result("FLAG", 0.95, "our_side_contradicts_itself",
+                      py_text + f" {contradiction[len('CONTRADICTION: '):].capitalize()} - our side contradicts "
+                      "itself, so a human resolves it before any past clearance is relied on.", cases=cases)
     test["ai_called"] = True
     system, user = spec.get("build", fast_prompt)(case, comparison, cases)
     test["prompt_text"] = user
@@ -113,7 +121,14 @@ def adjudicate_fast_model_test(key, case, *, llm, store, history, settings) -> M
         return result("FLAG", j.confidence, "clear_without_valid_citation",
                       py_text + " The AI chose CLEAR but cited no case it was shown.", ai_text=j.reasoning,
                       cases=cases, llm_called=True)
-    why = reasons_not_holding(cases, valid) if j.decision == "CLEAR" else None
+    if v2:
+        # v2: a CLEAR must cite a case Python judged STILL HOLDS, or a CAN'T TELL case the model judged.
+        backed = [cid for cid in valid if next(c for c in cases if c["id"] == cid).get("v2_verdict")
+                  in ("STILL HOLDS", "CAN'T TELL")]
+        why = None if j.decision != "CLEAR" or backed else (
+            "The AI chose CLEAR, but every case it cited NO LONGER HOLDS. A human confirms.")
+    else:
+        why = reasons_not_holding(cases, valid) if j.decision == "CLEAR" else None
     if why:
         return result("FLAG", j.confidence, "clear_reason_does_not_hold", py_text + " " + why, ai_text=j.reasoning,
                       cases=cases, cited=valid, llm_called=True)

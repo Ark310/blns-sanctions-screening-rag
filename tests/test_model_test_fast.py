@@ -191,3 +191,50 @@ def test_v2_endpoint_uses_its_own_prompt(history):
     r = _run("fast5v2-gpt-oss-20b-low", llm, history)
     assert llm.calls[0]["system"] == FAST_V2_SYSTEM and r.model_test["prompt"] == "fast compact v2"
     assert "PAST CLEARED HITS" in r.model_test["prompt_text"]
+
+
+def test_no_location_on_our_side_means_the_location_reason_is_not_confirmed():
+    ours = dict(_OURS_CA, country="", country_note="", state="", city="")
+    verdict, lines = judge_case(_c([dict(reason="different name", detail="d", level=""),
+                                    dict(reason="different location", detail="BC vs Burma", level="country")]),
+                                ours, _PLACES_MM, "ASIA SUN TRADING CO. LTD.")
+    assert verdict == "NO LONGER HOLDS" and "cannot be confirmed" in lines[1]
+
+
+def test_a_customer_name_holding_the_whole_listed_name_fails_the_name_reason():
+    ours = dict(_OURS_CA, name="Asia Sun Trading Ltd")
+    verdict, lines = judge_case(_c([dict(reason="different name", detail="d", level=""),
+                                    dict(reason="different location", detail="BC vs Burma", level="country")],
+                                   name=0.88), ours, _PLACES_MM, "ASIA SUN TRADING CO. LTD.")
+    assert verdict == "NO LONGER HOLDS" and "contains the whole listed name" in lines[0]
+
+
+def test_an_unrelated_new_customer_name_is_left_to_the_model():
+    ours = dict(_OURS_CA, name="Asia Trading Group Inc")
+    verdict, _ = judge_case(_c([dict(reason="different name", detail="d", level=""),
+                                dict(reason="different location", detail="BC vs Singapore", level="country")],
+                               name=0.85), ours, {"country": ["Singapore"], "state": [], "city": []},
+                            "ASIA TRADING & CONSTRUCTION PTE LTD")
+    assert verdict == "CAN'T TELL"
+
+
+def test_an_open_business_reason_does_not_block_still_holds():
+    verdict, _ = judge_case(_c([dict(reason="different business", detail="souvenirs vs construction", level=""),
+                                dict(reason="different location", detail="Canada vs Singapore", level="country")]),
+                            _OURS_CA, {"country": ["Singapore"], "state": [], "city": []}, "X")
+    assert verdict == "STILL HOLDS"
+
+
+def test_v2_flags_a_contradiction_on_our_side_without_an_ai_call(history):
+    llm = FakeLLM(_j("CLEAR"))
+    r = _run("fast5v2-gpt-oss-20b-low", llm, history,
+             _case("Name, City, Province, Country", "Maya Sharma | Pokhara | Ontario | Nepal"))
+    assert (r.disposition, r.rule_applied, llm.calls) == ("FLAG", "our_side_contradicts_itself", [])
+    assert r.model_test["ai_called"] is False
+
+
+def test_v2_final_check_rejects_a_clear_citing_only_cases_that_no_longer_hold(history):
+    # Kathmandu, Nepal: the location now matches, so every case NO LONGER HOLDS
+    r = _run("fast5v2-gpt-oss-20b-low", FakeLLM(_j("CLEAR")), history,
+             _case(value="Maya Sharma | Kathmandu | Nepal"))
+    assert (r.model_test["ai_decision"], r.disposition) == ("CLEAR", "FLAG")
