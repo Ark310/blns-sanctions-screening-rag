@@ -45,6 +45,9 @@ def adjudicate_model_test(key, case, *, llm, store, history, settings) -> ModelT
     r = adjudicate_fastv4_4(case, llm=under_test, store=store, history=history, settings=settings)
     j, info = under_test.judgement, under_test.info or {}
     out_s = info.get("output_s") or 0.0
+    # With thinking on, Ollama's eval_count / eval_duration cover only the final answer,
+    # not the thinking, so the writing time is what is left after loading and reading.
+    writing_s = (info.get("total_s") or 0.0) - (info.get("load_s") or 0.0) - (info.get("prompt_s") or 0.0)
     test = dict(
         key=key, label=spec["label"], model=spec["model"], think=spec["think"], num_ctx=NUM_CTX,
         ai_called=under_test.judgement is not None or under_test.error is not None,
@@ -54,7 +57,7 @@ def adjudicate_model_test(key, case, *, llm, store, history, settings) -> ModelT
         seconds_without_load=round((info.get("total_s") or 0.0) - (info.get("load_s") or 0.0), 2),
         load_s=round(info.get("load_s") or 0.0, 2), prompt_tokens=info.get("prompt_tokens", 0),
         prompt_s=round(info.get("prompt_s") or 0.0, 2), output_tokens=info.get("output_tokens", 0),
-        output_s=round(out_s, 2),
-        tokens_per_s=round(info["output_tokens"] / out_s, 1) if out_s else 0.0,
-        attempts=info.get("attempts", 0), thinking=info.get("thinking", ""))
+        output_s=round(out_s, 2), writing_s=round(max(0.0, writing_s), 2),
+        attempts=info.get("attempts", 0), thinking=info.get("thinking", ""),
+        thinking_words=len((info.get("thinking") or "").split()))
     return ModelTestAdjudicationResult(**r.model_dump(), model_test=test)

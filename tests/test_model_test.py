@@ -92,7 +92,7 @@ def test_timings_leave_out_the_load_time(history):
     r = adjudicate_model_test("gpt-oss-20b", _case(), llm=FakeLLM(_j("FLAG")), store=FakeStore(),
                               history=history, settings=Settings(_env_file=None))
     t = r.model_test
-    assert (t["seconds_without_load"], t["tokens_per_s"], t["thinking"]) == (13.0, 50.0, "let me think")
+    assert (t["seconds_without_load"], t["writing_s"], t["thinking"], t["thinking_words"]) ==         (13.0, 12.0, "let me think", 3)
     assert t["python_overrode"] is False
 
 
