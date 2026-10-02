@@ -20,10 +20,10 @@ class LLMClient:
         self._transport = transport  # callable(payload) -> dict (for tests)
         self.timeout = timeout
 
-    def _post(self, path, payload):
+    def _post(self, path, payload, timeout=None):
         if self._transport is not None:
             return self._transport(payload)
-        resp = httpx.post(f"{self.base_url}{path}", json=payload, timeout=self.timeout)
+        resp = httpx.post(f"{self.base_url}{path}", json=payload, timeout=timeout or self.timeout)
         resp.raise_for_status()
         return resp.json()
 
@@ -46,11 +46,13 @@ class LLMClient:
         data = self._post("/api/chat", payload)
         return data["message"]["content"]
 
-    def chat_json_traced(self, system, user, schema: type[BaseModel], model=None, think=None, num_ctx=None):
+    def chat_json_traced(self, system, user, schema: type[BaseModel], model=None, think=None, num_ctx=None,
+                         timeout=None):
         """chat_json for the model tests: optionally another model, and also returns
         what the call cost - (result, info). info: model, load_s, prompt_tokens,
         prompt_s, output_tokens, output_s, total_s, thinking, attempts. `think` may be
-        True/False or a level ("low" / "medium" / "high") for models that take one."""
+        True/False or a level ("low" / "medium" / "high") for models that take one;
+        `timeout` (seconds) overrides the client's for this call."""
         payload = {
             "model": model or self.model, "stream": False, "format": "json",
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -65,7 +67,7 @@ class LLMClient:
         last_err = None
         for _ in range(self.max_retries + 1):
             info["attempts"] += 1
-            data = self._post("/api/chat", payload)
+            data = self._post("/api/chat", payload, timeout=timeout)
             for key, src, scale in (("load_s", "load_duration", 1e9), ("prompt_tokens", "prompt_eval_count", 1),
                                     ("prompt_s", "prompt_eval_duration", 1e9), ("output_tokens", "eval_count", 1),
                                     ("output_s", "eval_duration", 1e9), ("total_s", "total_duration", 1e9)):

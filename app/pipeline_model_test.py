@@ -11,6 +11,9 @@ from app.pipeline_fastv4_4 import adjudicate_fastv4_4
 from models.adjudication import ModelTestAdjudicationResult
 
 NUM_CTX = 12288
+# Thinking models can take minutes on one alert; the engine's normal 120 s limit would cut
+# them off. The model tests wait up to 15 minutes per AI call.
+TIMEOUT_S = 900
 
 # key -> the Ollama model, its thinking setting and the label shown in reports.
 MODEL_TESTS = {
@@ -32,7 +35,8 @@ class _ModelUnderTest:
     def chat_json(self, system, user, schema, think=None, num_ctx=None):
         try:
             self.judgement, self.info = self.llm.chat_json_traced(system, user, schema, model=self.model,
-                                                                  think=self.think, num_ctx=NUM_CTX)
+                                                                  think=self.think, num_ctx=NUM_CTX,
+                                                                  timeout=TIMEOUT_S)
         except Exception as e:                                    # noqa: BLE001
             self.error = f"{type(e).__name__}: {e}"[:300]
             raise

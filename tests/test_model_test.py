@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app.api import app
 from app.config import Settings
 from app.deps import get_deps
-from app.pipeline_model_test import MODEL_TESTS, NUM_CTX, adjudicate_model_test
+from app.pipeline_model_test import MODEL_TESTS, NUM_CTX, TIMEOUT_S, adjudicate_model_test
 from models.adjudication import CaseInput
 from models.schemas import CaseRecord
 from rag.history import HistoryStore
@@ -20,8 +20,8 @@ class FakeLLM:
     def __init__(self, out=None, error=None):
         self.out, self.error, self.calls = out, error, []
 
-    def chat_json_traced(self, system, user, schema, model=None, think=None, num_ctx=None):
-        self.calls.append(dict(model=model, think=think, num_ctx=num_ctx))
+    def chat_json_traced(self, system, user, schema, model=None, think=None, num_ctx=None, timeout=None):
+        self.calls.append(dict(model=model, think=think, num_ctx=num_ctx, timeout=timeout))
         if self.error:
             raise self.error
         return schema.model_validate(self.out), dict(
@@ -72,7 +72,8 @@ def test_each_model_is_called_with_thinking_on_and_the_large_window(history, key
     llm = FakeLLM(_j())
     r = adjudicate_model_test(key, _case(), llm=llm, store=FakeStore(), history=history,
                               settings=Settings(_env_file=None))
-    assert llm.calls == [dict(model=MODEL_TESTS[key]["model"], think=MODEL_TESTS[key]["think"], num_ctx=NUM_CTX)]
+    assert llm.calls == [dict(model=MODEL_TESTS[key]["model"], think=MODEL_TESTS[key]["think"], num_ctx=NUM_CTX,
+                              timeout=TIMEOUT_S)]
     assert r.model_test["model"] == MODEL_TESTS[key]["model"]
 
 
