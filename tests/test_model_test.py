@@ -22,6 +22,8 @@ class FakeLLM:
 
     def chat_json_traced(self, system, user, schema, model=None, think=None, num_ctx=None, timeout=None):
         self.calls.append(dict(model=model, think=think, num_ctx=num_ctx, timeout=timeout))
+        self.systems = getattr(self, "systems", []) + [system]
+        self.users = getattr(self, "users", []) + [user]
         if self.error:
             raise self.error
         return schema.model_validate(self.out), dict(
@@ -74,6 +76,7 @@ def test_each_model_is_called_with_thinking_on_and_the_large_window(history, key
                               settings=Settings(_env_file=None))
     assert llm.calls == [dict(model=MODEL_TESTS[key]["model"], think=MODEL_TESTS[key]["think"], num_ctx=NUM_CTX,
                               timeout=TIMEOUT_S)]
+    assert r.model_test["prompt"] == ("modified" if MODEL_TESTS[key].get("system") else "fastv4.4")
     assert r.model_test["model"] == MODEL_TESTS[key]["model"]
 
 
@@ -137,3 +140,16 @@ def test_one_endpoint_per_model(history, key):
 def test_qwen3_30b_a3b_thinking_is_a_model_test():
     assert MODEL_TESTS["qwen3-30b-a3b-thinking"] == dict(model="qwen3:30b-a3b-thinking-2507-q4_K_M", think=True,
                                                          label="Qwen3 30B-A3B Thinking (2507)")
+
+
+def test_the_modified_prompt_changes_only_the_instructions(history):
+    from app.prompts_model_test import MODIFIED_SYSTEM
+    from app.prompts_v4_4 import SYSTEM as V44_SYSTEM
+    plain, modified = FakeLLM(_j()), FakeLLM(_j())
+    for key, llm in (("gpt-oss-20b", plain), ("modified-prompt-gpt-oss-20b", modified)):
+        adjudicate_model_test(key, _case(), llm=llm, store=FakeStore(), history=history,
+                              settings=Settings(_env_file=None))
+    assert plain.systems == [V44_SYSTEM] and modified.systems == [MODIFIED_SYSTEM]
+    assert plain.users == modified.users                          # same alert, facts and cases
+    assert MODEL_TESTS["modified-prompt-gpt-oss-20b"]["model"] == MODEL_TESTS["gpt-oss-20b"]["model"]
+    assert MODEL_TESTS["modified-prompt-gpt-oss-20b"]["think"] == MODEL_TESTS["gpt-oss-20b"]["think"]
