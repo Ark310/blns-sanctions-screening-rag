@@ -16,7 +16,7 @@ from app.pipeline_fastv4_3 import REPEAT_CONFIDENCE, WHITELISTED, reasons_not_ho
 from app.pipeline_fastv4_4 import _public, similar_whitelisted_or
 from app.pipeline_model_test import TIMEOUT_S
 from app.prompts_model_test_fast import fast_prompt, our_country
-from app.prompts_model_test_fast_v2 import fast_v2_prompt, listing_places, same_country
+from app.prompts_model_test_fast_v2 import fast_v2_prompt, id_fields, listing_places, same_country
 from models.adjudication import MatchQuality, ModelTestAdjudicationResult, V43Judgement
 from rag.history import fingerprint_of_case, name_from_search_fields
 
@@ -47,6 +47,7 @@ def _with_past_names(cases, history):
         c["past_listed"] = [n for n in (payload.get("entity_name"), payload.get("best_name"), payload.get("full_name"))
                             if n]
         c["reasons"] = history.note_reasons(c["id"], c["remarks"] or "")
+        c["past_fields"] = id_fields(payload.get("search_fields"), payload.get("search_fields_value"))
     return cases
 
 

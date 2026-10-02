@@ -154,6 +154,39 @@ def names_unchanged_since(c, ours_name, now_listed) -> bool:
             and any(_words(now_listed) == _words(p) for p in (c.get("past_listed") or [])))
 
 
+def id_fields(fields, values) -> dict:
+    """Street, postcode and DOB of a request or a stored alert, from its labelled search fields."""
+    labels = [l.strip().lower() for l in (fields or "").split(",")]
+    raw = values or ""
+    vals = [v.strip() for v in raw.split("|" if "|" in raw else ",")]
+    out = {}
+    if len(labels) != len(vals):
+        return out
+    for l, v in zip(labels, vals):
+        if not v:
+            continue
+        if "birth" in l or l == "dob":
+            out.setdefault("dob", v)
+        elif "post" in l or "zip" in l:
+            out.setdefault("postcode", v)
+        elif "address" in l or "street" in l:
+            out.setdefault("street", v)
+    return out
+
+
+def identifiers_match(now: dict, then: dict) -> str:
+    """The identifier (besides the name) showing it is the same customer as when cleared, or ''."""
+    if now.get("dob") and then.get("dob") and _ym(now["dob"]) and _ym(now["dob"]) == _ym(then["dob"]):
+        return f"DOB {then['dob']}"
+    flat = lambda x: re.sub(r"[^a-z0-9]", "", _norm(x))                     # noqa: E731
+    if now.get("postcode") and then.get("postcode") and flat(now["postcode"]) == flat(then["postcode"]):
+        return f"postcode {then['postcode']}"
+    a, b = flat(now.get("street")), flat(then.get("street"))
+    if a and b and (a == b or (min(len(a), len(b)) >= 6 and (a in b or b in a))):
+        return f"street {then['street']}"
+    return ""
+
+
 # Reasons Python checks; a case is STILL HOLDS only when every one of these HOLDS.
 _KEY_REASONS = ("different name", "different location", "different date of birth", "deceased")
 
@@ -172,6 +205,12 @@ def judge_case(c, ours, places, now_listed, listed_dobs=()) -> tuple[str, list[s
     became_listed = _words(ours["name"]) == _words(now_listed) or (
         holds_whole_listed_name(ours["name"], now_listed)
         and not holds_whole_listed_name(c.get("past_ours") or "", now_listed))
+    # The SAME CUSTOMER (not just the same name): the name AND a DOB, postcode or street as when
+    # cleared. Only then do the analyst's points about the customer (DOB, business, ...) carry over.
+    same_id = identifiers_match(ours.get("ids") or {}, c.get("past_fields") or {}) if names_unchanged else ""
+    same_customer = bool(same_id)
+    not_proven = ("same name, but no DOB, postcode or street matches the customer cleared then - it may be a "
+                  "different person with the same name")
     if not names_unchanged and became_listed:
         return "NO LONGER HOLDS", [f"our customer's name changed from {c.get('past_ours') or '?'} to {ours['name']}, "
                                    f"which is the whole listed name {now_listed} - FAILS"]
@@ -190,7 +229,7 @@ def judge_case(c, ours, places, now_listed, listed_dobs=()) -> tuple[str, list[s
                                           f"listed {now_listed}")
         elif kind == "different location":
             res, why = _location_check(level, ours, places)
-            if res == "CAN'T TELL" and why.startswith("the listing gives no") and names_unchanged:
+            if res == "CAN'T TELL" and why.startswith("the listing gives no") and same_customer:
                 # Same customer, same listing: the analyst already judged this listing's (missing)
                 # location against this customer - nothing on either side has changed.
                 res, why = "HOLDS", (f"same customer and same listing as when cleared; the listing still gives no "
@@ -199,20 +238,20 @@ def judge_case(c, ours, places, now_listed, listed_dobs=()) -> tuple[str, list[s
             checked = _dob_check(ours.get("dob"), listed_dobs)
             if checked:
                 res, why = checked
-            elif names_unchanged:
-                res, why = "HOLDS", ("same customer and same listing as when cleared - the analyst's DOB comparison "
-                                     "is about this customer and still applies (no new DOB on this alert)")
+            elif same_customer:
+                res, why = "HOLDS", (f"same customer ({same_id}) and same listing as when cleared - the analyst's "
+                                     "DOB comparison is about this customer and still applies")
             else:
-                res, why = "CAN'T TELL", "no date of birth to compare on this alert"
+                res, why = "CAN'T TELL", (not_proven if names_unchanged else "no date of birth to compare on this alert")
         elif kind == "deceased":
             hit = next((x for x in c["check"]["checks"] if x["reason"].startswith(kind)), None)
             res = {"holds": "HOLDS", "fails": "FAILS"}.get(hit["result"], "CAN'T TELL") if hit else "CAN'T TELL"
             why = hit["detail"] if hit else "not checkable"
-        elif names_unchanged:
-            res, why = "HOLDS", ("same customer and same listing as when cleared - the analyst's point is about "
-                                 "this customer and still applies")
+        elif same_customer:
+            res, why = "HOLDS", (f"same customer ({same_id}) and same listing as when cleared - the analyst's point "
+                                 "is about this customer and still applies")
         else:
-            res, why = "CAN'T TELL", "Python has no field for this"
+            res, why = "CAN'T TELL", (not_proven if names_unchanged else "Python has no field for this")
         results.append((kind, res))
         lines.append(f"{kind}{f' ({level})' if level else ''} '{detail[:80]}': {res} - {why}")
     if not results:
@@ -227,6 +266,7 @@ def judge_case(c, ours, places, now_listed, listed_dobs=()) -> tuple[str, list[s
 
 def fast_v2_prompt(case, trace, cases) -> tuple[str, str]:
     ours, places = _ours(trace), listing_places(case, trace)
+    ours["ids"] = id_fields(case.search_fields, case.search_fields_value)
     parsed_listing = v2_parse_listing(case.xml_listing or "")
     now_listed = case.xml_entity_name or parsed_listing["name"] or "?"
     country_line = (f"- Country: ours {ours['country'] or 'not given'}"

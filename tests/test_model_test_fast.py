@@ -268,11 +268,22 @@ def test_a_rename_into_the_listed_name_fails_every_case():
 
 
 def test_same_customer_same_listing_keeps_the_analysts_dob_and_business_points():
-    verdict, lines = judge_case(_c([dict(reason="different date of birth", detail="1963", level=""),
-                                    dict(reason="different business", detail="IT consultant", level="")],
-                                   past_ours="Wei Tang", past_listed=["Wei TANG"]),
-                                dict(_OURS_CA, name="Wei Tang", dob=""), _PLACES_MM, "Wei TANG")
-    assert verdict == "STILL HOLDS" and all("HOLDS" in x for x in lines)
+    c = _c([dict(reason="different date of birth", detail="1963", level=""),
+            dict(reason="different business", detail="IT consultant", level="")],
+           past_ours="Wei Tang", past_listed=["Wei TANG"])
+    c["past_fields"] = {"street": "1200-10000 100 Ave", "postcode": "V3T 0A1"}
+    verdict, lines = judge_case(c, dict(_OURS_CA, name="Wei Tang", dob="", ids={"postcode": "V3T0A1"}), _PLACES_MM,
+                                "Wei TANG")
+    assert verdict == "STILL HOLDS" and all("HOLDS" in x for x in lines) and "postcode" in lines[0]
+
+
+def test_the_same_name_without_a_matching_identifier_is_not_assumed_the_same_customer():
+    c = _c([dict(reason="different date of birth", detail="1963", level="")],
+           past_ours="Ian Carlow", past_listed=["Ian Carlow"])
+    c["past_fields"] = {"street": "12 Other Rd", "postcode": "V1A 1A1"}
+    verdict, lines = judge_case(c, dict(_OURS_CA, name="Ian Carlow", dob="", ids={"street": "4600 Lakeview Blvd"}),
+                                _PLACES_MM, "Ian Carlow")
+    assert verdict == "CAN'T TELL" and "different person with the same name" in lines[0]
 
 
 def test_a_new_dob_matching_the_listing_fails_the_dob_reason():
@@ -284,8 +295,9 @@ def test_a_new_dob_matching_the_listing_fails_the_dob_reason():
 
 
 def test_same_customer_same_listing_with_no_listed_location_keeps_the_location_reason():
-    verdict, lines = judge_case(_c([dict(reason="different location", detail="different country", level="country")],
-                                   past_ours="Yu Weng Wen", past_listed=["WEN Weng"]),
-                                dict(_OURS_CA, name="Yu Weng Wen"), {"country": [], "state": [], "city": []},
-                                "WEN Weng")
+    c = _c([dict(reason="different location", detail="different country", level="country")],
+           past_ours="Yu Weng Wen", past_listed=["WEN Weng"])
+    c["past_fields"] = {"street": "8600 160A Street"}
+    verdict, lines = judge_case(c, dict(_OURS_CA, name="Yu Weng Wen", ids={"street": "8600 160A Street"}),
+                                {"country": [], "state": [], "city": []}, "WEN Weng")
     assert verdict == "STILL HOLDS" and "listing still gives no" in lines[0]
