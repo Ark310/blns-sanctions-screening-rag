@@ -263,3 +263,11 @@ def test_a_new_dob_matching_the_listing_fails_the_dob_reason():
                                 dict(_OURS_CA, name="Wei Tang", dob="11/15/1978"), _PLACES_MM, "Wei TANG",
                                 ["1978-11-XX"])
     assert verdict == "NO LONGER HOLDS" and "now matches the listed DOB" in lines[0]
+
+
+def test_same_customer_same_listing_with_no_listed_location_keeps_the_location_reason():
+    verdict, lines = judge_case(_c([dict(reason="different location", detail="different country", level="country")],
+                                   past_ours="Yu Weng Wen", past_listed=["WEN Weng"]),
+                                dict(_OURS_CA, name="Yu Weng Wen"), {"country": [], "state": [], "city": []},
+                                "WEN Weng")
+    assert verdict == "STILL HOLDS" and "listing still gives no" in lines[0]

@@ -175,6 +175,11 @@ def judge_case(c, ours, places, now_listed, listed_dobs=()) -> tuple[str, list[s
                                           f"listed {now_listed}")
         elif kind == "different location":
             res, why = _location_check(level, ours, places)
+            if res == "CAN'T TELL" and why.startswith("the listing gives no") and names_unchanged:
+                # Same customer, same listing: the analyst already judged this listing's (missing)
+                # location against this customer - nothing on either side has changed.
+                res, why = "HOLDS", (f"same customer and same listing as when cleared; the listing still gives no "
+                                     f"{level or 'country'} and ours is {ours['country'] or 'not given'}")
         elif kind == "different date of birth":
             checked = _dob_check(ours.get("dob"), listed_dobs)
             if checked:
