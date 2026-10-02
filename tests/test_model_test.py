@@ -153,3 +153,11 @@ def test_the_modified_prompt_changes_only_the_instructions(history):
     assert plain.users == modified.users                          # same alert, facts and cases
     assert MODEL_TESTS["modified-prompt-gpt-oss-20b"]["model"] == MODEL_TESTS["gpt-oss-20b"]["model"]
     assert MODEL_TESTS["modified-prompt-gpt-oss-20b"]["think"] == MODEL_TESTS["gpt-oss-20b"]["think"]
+
+
+def test_the_current_model_is_tested_on_both_prompts():
+    from app.prompts_model_test import MODIFIED_SYSTEM
+    assert MODEL_TESTS["qwen3-8b"] == dict(model="qwen3:8b", think=True,
+                                           label="Qwen3 8B (current model, thinking on)")
+    m = MODEL_TESTS["modified-prompt-qwen3-8b"]
+    assert (m["model"], m["think"], m["system"]) == ("qwen3:8b", True, MODIFIED_SYSTEM)

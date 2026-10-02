@@ -28,6 +28,9 @@ MODEL_TESTS = {
                                    label="Qwen3 30B-A3B Thinking (2507)"),
     "modified-prompt-gpt-oss-20b": dict(model="gpt-oss:20b", think="medium", system=MODIFIED_SYSTEM,
                                         label="Modified prompt - gpt-oss 20B (medium thinking)"),
+    "qwen3-8b": dict(model="qwen3:8b", think=True, label="Qwen3 8B (current model, thinking on)"),
+    "modified-prompt-qwen3-8b": dict(model="qwen3:8b", think=True, system=MODIFIED_SYSTEM,
+                                     label="Modified prompt - Qwen3 8B (current model, thinking on)"),
 }
 
 
