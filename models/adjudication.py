@@ -399,3 +399,10 @@ class FastV44AdjudicationResult(FastV43AdjudicationResult):
 
 class FastV45AdjudicationResult(FastV44AdjudicationResult):
     """Response type for /adjudicate/fastv4.5 only (same fields as fastv4.4)."""
+
+
+class ModelTestAdjudicationResult(FastV44AdjudicationResult):
+    """Response type for /adjudicate/modeltest/<model>: fastv4.4's fields plus
+    model_test - the model under test, the AI's own decision before Python's checks,
+    timings and the model's thinking (see app/pipeline_model_test.py)."""
+    model_test: dict = Field(default_factory=dict)
