@@ -132,3 +132,8 @@ def test_one_endpoint_per_model(history, key):
         assert j["model_test"]["label"] == MODEL_TESTS[key]["label"] and j["disposition"] == "FLAG"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_qwen3_30b_a3b_thinking_is_a_model_test():
+    assert MODEL_TESTS["qwen3-30b-a3b-thinking"] == dict(model="qwen3:30b-a3b-thinking-2507-q4_K_M", think=True,
+                                                         label="Qwen3 30B-A3B Thinking (2507)")
