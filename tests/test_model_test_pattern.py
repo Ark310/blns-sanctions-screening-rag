@@ -118,6 +118,32 @@ def test_no_field_checks_are_sent_to_the_ai(history):
     assert "STILL HOLDS" not in llm.calls[0]["user"] and "Country: ours" not in llm.calls[0]["user"]
 
 
+def test_same_name_but_a_different_listed_entity_is_not_the_pattern(tmp_path):
+    # identical listed name, but the listings describe different entities (different countries)
+    h = HistoryStore(str(tmp_path / "h4.db"))
+    other = "Listed Name: Pacific Financial Group  Country: Peru  City: Lima  "
+    h.upsert([CaseRecord(id="P1", document="Screened party: Some Customer Inc, US.",
+                         metadata={"verdict": "likely_not_match", "remarks": "not the entity", "listed_name": "Pacific Financial Group"})],
+             names={"P1": "Some Customer Inc"},
+             alerts={"P1": dict(search_fields="Name,Country", search_fields_value="Some Customer Inc,United States",
+                                entity_name="Pacific Financial Group", best_name=None, full_name=None, listing=other,
+                                file_date=None)})
+    llm = FakeLLM(_j())
+    r = _run(llm, h, _case(NEW_CUSTOMER))
+    assert (r.disposition, r.rule_applied, llm.calls) == ("REVIEW", "no_whitelisted_pattern", [])
+
+
+def test_similar_listing_reads_the_xml_listing_details():
+    from app.pipeline_model_test_pattern import similar_listing
+    a = ("Entity Name: Wealth-incomeearners Reference No.: Reason: Unauthorised - Firms, Individuals and Overseas Firms "
+         "Notes:This firm is not authorised. Address Information  -----  Address Type: Current Street 1: 360 Main St "
+         "City: Winnipeg State: MB Country: CANADA Postal Code: R3C 3Z3 AKA Listing NOT AVAILABLE")
+    b = a.replace("Notes:This firm is not authorised.", "Notes:Updated warning text.")
+    c = a.replace("Country: CANADA", "Country: PERU").replace("City: Winnipeg State: MB", "City: Lima State: LI")
+    assert similar_listing(a, b)[0] and "reason" in similar_listing(a, b)[1]
+    assert similar_listing(a, c) == (False, "countries differ")
+
+
 def test_a_failed_ai_call_is_review(history):
     r = _run(FakeLLM(error=RuntimeError("down")), history, _case(NEW_CUSTOMER))
     assert (r.disposition, r.rule_applied) == ("REVIEW", "ai_error") and "down" in r.model_test["error"]

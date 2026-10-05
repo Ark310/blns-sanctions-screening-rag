@@ -21,7 +21,11 @@ _US = ("alabama", "alaska", "arizona", "arkansas", "california", "colorado", "co
        "nevada", "new hampshire", "new jersey", "new mexico", "new york", "north carolina", "north dakota", "ohio",
        "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina", "south dakota", "tennessee", "texas",
        "utah", "vermont", "virginia", "washington", "west virginia", "wisconsin", "wyoming")
-PROVINCE_COUNTRY = {**{p: "Canada" for p in _CANADA}, **{s: "United States" for s in _US}}
+_US_CODES = ("al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga", "hi", "id", "il", "in", "ia", "ks", "ky", "la",
+             "me", "md", "ma", "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm", "ny", "nc", "nd", "oh", "ok",
+             "or", "pa", "ri", "sc", "sd", "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy", "dc",
+             "district of columbia", "washington dc", "washington d c")
+PROVINCE_COUNTRY = {**{s: "United States" for s in _US + _US_CODES}, **{p: "Canada" for p in _CANADA}}
 _SAME_COUNTRY = {"canada": "canada", "can": "canada", "ca": "canada", "united states": "united states",
                  "usa": "united states", "us": "united states", "united states of america": "united states"}
 

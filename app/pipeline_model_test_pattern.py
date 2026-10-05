@@ -2,9 +2,9 @@
 
 Pattern = the XML listing (the listed entity as the v2 reader maps it). Steps:
   1. exact repeat of a whitelisted alert -> CLEAR; score < 0.80 -> CLEAR (unchanged gates);
-  2. every past whitelisting of the SAME listed entity, whoever the customer was (identical
-     listing, the same listed-name words, or listed name score >= 0.95) - the closest customer
-     names first, at most 8; none -> REVIEW;
+  2. every past whitelisting of the SAME listed entity, whoever the customer was: the identical
+     XML_LISTING, or the identical listed name AND a similar XML_LISTING (see similar_listing) -
+     the closest customer names first, at most 8; none -> REVIEW;
   3. the SAME customer (same name words) already whitelisted against this listed entity -> CLEAR,
      no AI call;
   4. otherwise one AI call on at most 4 groups of entries (identical customer + note merged): does
@@ -12,6 +12,8 @@ Pattern = the XML listing (the listed entity as the v2 reader maps it). Steps:
      no country / address / DOB checks;
   5. a CLEAR must cite at least one entry shown, otherwise REVIEW.
 """
+import re
+
 from app.comparison import build_comparison_trace, ofac_name_similarity
 from app.ln_parser_v2 import parse_listing as v2_parse_listing
 from app.pipeline import _precedents, parse_case
@@ -19,7 +21,7 @@ from app.pipeline_fastv2 import _field_lists, auto_clear_confidence, explain_sco
 from app.pipeline_fastv4_3 import REPEAT_CONFIDENCE, WHITELISTED
 from app.pipeline_merged import _screened_name
 from app.pipeline_model_test import TIMEOUT_S
-from app.prompts_model_test_fast_v2 import _words
+from app.prompts_model_test_fast_v2 import _norm, _words, _ym, province_country, same_country
 from app.prompts_model_test_pattern import pattern_prompt
 from models.adjudication import MatchQuality, ModelTestAdjudicationResult, V43Judgement
 from rag.history import fingerprint_of_case, listing_fingerprint_of_case, name_from_search_fields
@@ -27,12 +29,46 @@ from rag.history import fingerprint_of_case, listing_fingerprint_of_case, name_f
 MAX_ENTRIES = 8          # entries gathered
 MAX_GROUPS = 4           # groups shown to the AI (identical customer + note merged)
 NUM_CTX = 4096
-SAME_LISTED = 0.95
 
 PATTERN_TESTS = {
     "pattern-gpt-oss-20b": dict(model="gpt-oss:20b", think="low",
                                 label="PATTERN - gpt-oss 20B (low thinking): whitelisted pattern of the listing + notes"),
 }
+
+
+def listing_details(listing) -> dict:
+    """What identifies the listed entity, read from its XML_LISTING: the Reason line, streets, postal
+    codes, cities, states, countries (a province gives its country), DOB years, aliases, ID numbers."""
+    p = v2_parse_listing(listing or "")
+    text = listing or ""
+    reason = re.search(r"Reason:\s*(.*?)\s*Notes:", text, re.S)
+    flat = lambda x: re.sub(r"[^a-z0-9]", "", _norm(x))                         # noqa: E731
+    countries = {a[0] for a in p["addresses"] if a[0]} | {province_country(a[1]) for a in p["addresses"]
+                                                           if a[1] and province_country(a[1])}
+    return dict(
+        reason={flat(reason.group(1))} - {""} if reason else set(),
+        street={flat(s) for s in re.findall(r"Street \d:\s*(.*?)\s+(?:Street \d|City|State|Country|Postal Code):", text)} - {""},
+        postcode={flat(s) for s in re.findall(r"Postal Code:\s*(.*?)\s*(?:AKA Listing|Address Type|Country:|City:|State:|-{5}|$)",
+                                               text)} - {""},
+        city={_norm(a[2]) for a in p["addresses"] if a[2]},
+        state={_norm(a[1]) for a in p["addresses"] if a[1]},
+        country=countries,
+        year={_ym(d)[0] for d in p["dobs"] if _ym(d)},
+        alias={" ".join(sorted(_words(a))) for a in p["aliases"]} - {""},
+        id={flat(i) for i in p["ids"]} - {""})
+
+
+def similar_listing(new_listing, past_listing) -> tuple[bool, str]:
+    """Two XML_LISTINGs of the same listed name describe the same listed entity when nothing in them
+    conflicts (countries, DOB years) and at least one detail is the same."""
+    a, b = listing_details(new_listing), listing_details(past_listing)
+    if a["country"] and b["country"] and not any(same_country(x, y) for x in a["country"] for y in b["country"]):
+        return False, "countries differ"
+    if a["year"] and b["year"] and not (a["year"] & b["year"]):
+        return False, "DOB years differ"
+    shared = [k for k in ("reason", "street", "postcode", "city", "state", "country", "year", "alias", "id")
+              if (any(same_country(x, y) for x in a[k] for y in b[k]) if k == "country" else a[k] & b[k])]
+    return (True, "same " + ", ".join(shared)) if shared else (False, "nothing in common to confirm")
 
 
 def _listed_names(case):
@@ -56,12 +92,17 @@ def pattern_entries(case, comparison, history) -> list[dict]:
         payload = history.alert_payload(cid) or {}
         past_listed = [n for n in (meta.get("listed_name"), payload.get("entity_name"), payload.get("best_name"),
                                    payload.get("full_name")) if n]
-        same = cid in identical or any(
-            _words(a) == _words(b) or ofac_name_similarity(a, b) >= SAME_LISTED for a in listed for b in past_listed)
-        if not same:
+        if cid in identical:
+            how = "identical listing"
+        elif any(_words(a) == _words(b) for a in listed for b in past_listed) and payload.get("listing"):
+            ok, why = similar_listing(case.xml_listing, payload["listing"])
+            if not ok:
+                continue
+            how = f"same listed name, similar listing ({why})"
+        else:
             continue
         customer = name_from_search_fields(payload.get("search_fields"), payload.get("search_fields_value"))
-        out.append(dict(id=cid, record=r, customer=customer, remarks=meta.get("remarks", ""),
+        out.append(dict(id=cid, record=r, customer=customer, remarks=meta.get("remarks", ""), how=how,
                         same_customer=bool(our_name and customer and _words(our_name) == _words(customer)),
                         their_fields=payload.get("search_fields_value") or "",
                         reasons=history.note_reasons(cid, meta.get("remarks", "")),
@@ -107,7 +148,7 @@ def adjudicate_pattern_model_test(key, case, *, llm, store, history, settings) -
             rationale=rationale, trace=trace, comparison_trace=comparison, llm_called=llm_called,
             gate=rule, rule_applied=rule,
             similar_whitelisted=[dict(case_id=e["id"], customer=e["customer"], analyst_note=(e["remarks"] or "")[:400],
-                                      relation="same listed entity", matched_on="listing", name_score=e["closeness"],
+                                      relation=e["how"], matched_on="listing", name_score=e["closeness"],
                                       listed_score=1.0) for e in entries],
             python_reasoning=python_text, ai_reasoning=ai_text, model_test=test)
 
