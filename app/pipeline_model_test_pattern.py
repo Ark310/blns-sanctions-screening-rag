@@ -1,0 +1,137 @@
+"""PATTERN model test: /adjudicate/modeltest/pattern-gpt-oss-20b.
+
+Pattern = the XML listing (the listed entity as the v2 reader maps it). Steps:
+  1. exact repeat of a whitelisted alert -> CLEAR; score < 0.80 -> CLEAR (unchanged gates);
+  2. every past whitelisting of the SAME listed entity, whoever the customer was (identical
+     listing, the same listed-name words, or listed name score >= 0.95) - the closest customer
+     names first, at most 8; none -> REVIEW;
+  3. one AI call: does the new hit fit the pattern the team whitelisted, and does the analysts'
+     reasoning in the notes apply to it? CLEAR or REVIEW - no country / address / DOB checks;
+  4. a CLEAR must cite at least one entry shown, otherwise REVIEW.
+"""
+from app.comparison import build_comparison_trace, ofac_name_similarity
+from app.ln_parser_v2 import parse_listing as v2_parse_listing
+from app.pipeline import _precedents, parse_case
+from app.pipeline_fastv2 import _field_lists, auto_clear_confidence, explain_score
+from app.pipeline_fastv4_3 import REPEAT_CONFIDENCE, WHITELISTED
+from app.pipeline_merged import _screened_name
+from app.pipeline_model_test import TIMEOUT_S
+from app.prompts_model_test_fast_v2 import _words
+from app.prompts_model_test_pattern import pattern_prompt
+from models.adjudication import MatchQuality, ModelTestAdjudicationResult, V43Judgement
+from rag.history import fingerprint_of_case, listing_fingerprint_of_case, name_from_search_fields
+
+MAX_ENTRIES = 8
+NUM_CTX = 4096
+SAME_LISTED = 0.95
+
+PATTERN_TESTS = {
+    "pattern-gpt-oss-20b": dict(model="gpt-oss:20b", think="low",
+                                label="PATTERN - gpt-oss 20B (low thinking): whitelisted pattern of the listing + notes"),
+}
+
+
+def _listed_names(case):
+    names = [n for n in (case.xml_entity_name, case.xml_best_name, case.xml_full_name) if n]
+    return names or [v2_parse_listing(case.xml_listing or "")["name"]]
+
+
+def pattern_entries(case, comparison, history) -> list[dict]:
+    """Every past whitelisting of the same listed entity, closest customer name first."""
+    listed = [n for n in _listed_names(case) if n]
+    identical = {r.id: r for r in history.same_listing(listing_fingerprint_of_case(case))}
+    pool = dict(identical)
+    for _, r in history.similar_listed(listed, 0.5):                 # candidates; exact test below
+        pool.setdefault(r.id, r)
+    our_name = _screened_name(comparison)
+    out = []
+    for cid, r in pool.items():
+        meta = r.metadata or {}
+        if meta.get("verdict") != WHITELISTED:
+            continue
+        payload = history.alert_payload(cid) or {}
+        past_listed = [n for n in (meta.get("listed_name"), payload.get("entity_name"), payload.get("best_name"),
+                                   payload.get("full_name")) if n]
+        same = cid in identical or any(
+            _words(a) == _words(b) or ofac_name_similarity(a, b) >= SAME_LISTED for a in listed for b in past_listed)
+        if not same:
+            continue
+        customer = name_from_search_fields(payload.get("search_fields"), payload.get("search_fields_value"))
+        out.append(dict(id=cid, record=r, customer=customer, remarks=meta.get("remarks", ""),
+                        their_fields=payload.get("search_fields_value") or "",
+                        reasons=history.note_reasons(cid, meta.get("remarks", "")),
+                        closeness=ofac_name_similarity(our_name, customer) if our_name and customer else 0.0))
+    out.sort(key=lambda e: (-e["closeness"], e["id"]))
+    return out[:MAX_ENTRIES]
+
+
+def adjudicate_pattern_model_test(key, case, *, llm, store, history, settings) -> ModelTestAdjudicationResult:
+    spec = PATTERN_TESTS[key]
+    trace: list[str] = []
+    parsed = parse_case(case)
+    comparison = build_comparison_trace(case, parsed)
+    score = comparison.deterministic_score
+    agreeing, differing = _field_lists(comparison)
+    test = dict(key=key, label=spec["label"], model=spec["model"], think=spec["think"], num_ctx=NUM_CTX,
+                prompt="pattern", max_cases=MAX_ENTRIES, prompt_text="", ai_called=False, ai_decision=None,
+                ai_confidence=None, ai_cited=[], ai_reasoning=None, python_overrode=False, error=None,
+                seconds_without_load=0.0, load_s=0.0, prompt_tokens=0, prompt_s=0.0, output_tokens=0, output_s=0.0,
+                writing_s=0.0, attempts=0, thinking="", thinking_words=0)
+
+    def result(disp, conf, rule, python_text, ai_text=None, entries=(), cited=(), llm_called=False):
+        trace.append(f"outcome: {rule} -> {disp}")
+        rationale = f"{disp}: {python_text}" + (f" AI: {ai_text}" if ai_text else "")
+        test["python_overrode"] = bool(test["ai_decision"]) and disp != test["ai_decision"]
+        return ModelTestAdjudicationResult(
+            id=case.id, disposition=disp, confidence=conf,
+            match_quality=MatchQuality(level="Low", is_match=False, agreeing_fields=agreeing,
+                                       differing_fields=differing, rationale=rationale),
+            risk=None, precedents=_precedents([e["record"] for e in entries]), cited_case_ids=list(cited),
+            rationale=rationale, trace=trace, comparison_trace=comparison, llm_called=llm_called,
+            gate=rule, rule_applied=rule,
+            similar_whitelisted=[dict(case_id=e["id"], customer=e["customer"], analyst_note=(e["remarks"] or "")[:400],
+                                      relation="same listed entity", matched_on="listing", name_score=e["closeness"],
+                                      listed_score=1.0) for e in entries],
+            python_reasoning=python_text, ai_reasoning=ai_text, model_test=test)
+
+    repeats = [r for r in history.repeats(fingerprint_of_case(case)) if (r.metadata or {}).get("verdict") == WHITELISTED]
+    if repeats:
+        ids = [r.id for r in repeats]
+        return result("CLEAR", REPEAT_CONFIDENCE, "exact_repeat_whitelisted",
+                      f"Exact match to previously whitelisted alert(s) {', '.join(ids)}.", cited=ids)
+    trace.append(f"score: {score:.2f}")
+    if score < 0.80:
+        return result("CLEAR", auto_clear_confidence(score), "score_below_threshold", explain_score(comparison))
+
+    entries = pattern_entries(case, comparison, history)
+    if not entries:
+        return result("REVIEW", 0.0, "no_whitelisted_pattern",
+                      f"Score {score:.2f} (>= 0.80) and the team has not whitelisted this listed entity before.")
+    py_text = (f"Score {score:.2f} (>= 0.80). The team whitelisted this listed entity {len(entries)} time(s) shown: "
+               + ", ".join(f"{e['id']} ({e['customer'] or '?'})" for e in entries) + ".")
+    system, user = pattern_prompt(case, entries)
+    test.update(prompt_text=user, ai_called=True)
+    try:
+        j, info = llm.chat_json_traced(system, user, V43Judgement, model=spec["model"], think=spec["think"],
+                                       num_ctx=NUM_CTX, timeout=TIMEOUT_S)
+    except Exception as e:                                        # noqa: BLE001
+        test["error"] = f"{type(e).__name__}: {e}"[:300]
+        return result("REVIEW", 0.0, "ai_error", py_text + " The AI call failed; a human reviews.", entries=entries,
+                      llm_called=True)
+    test.update(ai_decision=j.decision, ai_confidence=j.confidence, ai_cited=list(j.cited_cases),
+                ai_reasoning=j.reasoning, seconds_without_load=round(info["total_s"] - info["load_s"], 2),
+                load_s=round(info["load_s"], 2), prompt_tokens=info["prompt_tokens"], prompt_s=round(info["prompt_s"], 2),
+                output_tokens=info["output_tokens"], output_s=round(info["output_s"], 2),
+                writing_s=round(max(0.0, info["total_s"] - info["load_s"] - info["prompt_s"]), 2),
+                attempts=info["attempts"], thinking=info["thinking"], thinking_words=len(info["thinking"].split()))
+    shown = {e["id"] for e in entries}
+    cited = [c for c in j.cited_cases if c in shown]
+    if j.decision == "CLEAR" and cited:
+        return result("CLEAR", j.confidence, "fits_whitelisted_pattern", py_text, ai_text=j.reasoning, entries=entries,
+                      cited=cited, llm_called=True)
+    if j.decision == "CLEAR":
+        return result("REVIEW", j.confidence, "clear_without_valid_citation",
+                      py_text + " The AI chose CLEAR but cited no entry it was shown.", ai_text=j.reasoning,
+                      entries=entries, llm_called=True)
+    return result("REVIEW", j.confidence, "does_not_fit_pattern", py_text, ai_text=j.reasoning, entries=entries,
+                  llm_called=True)

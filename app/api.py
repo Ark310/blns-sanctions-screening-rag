@@ -17,6 +17,7 @@ from app.pipeline_fastv4_5 import adjudicate_fastv4_5
 from app.pipeline_merged import adjudicate_merged
 from app.pipeline_model_test import MODEL_TESTS, adjudicate_model_test
 from app.pipeline_model_test_fast import FAST_TESTS, adjudicate_fast_model_test
+from app.pipeline_model_test_pattern import PATTERN_TESTS, adjudicate_pattern_model_test
 from ingest.ingest import load_rows, _parse_id
 from models.adjudication import (
     AdjudicationResult, CaseInput, FastAdjudicationResult, FastV2AdjudicationResult,
@@ -404,7 +405,8 @@ def adjudicate_fastv4_5_endpoint(body: CaseInput | list[CaseInput] = Body(openap
 
 # ---- model tests: one endpoint per model, /adjudicate/modeltest/<model> --------------------
 def _model_test_one(key, case, deps):
-    run = adjudicate_fast_model_test if key in FAST_TESTS else adjudicate_model_test
+    run = (adjudicate_fast_model_test if key in FAST_TESTS else
+           adjudicate_pattern_model_test if key in PATTERN_TESTS else adjudicate_model_test)
     try:
         return run(key, case, llm=deps.llm, store=deps.store, history=deps.history, settings=deps.settings)
     except Exception as e:
@@ -417,7 +419,7 @@ def _model_test_one(key, case, deps):
                             error=f"{type(e).__name__}"))
 
 
-_TESTS = {**MODEL_TESTS, **FAST_TESTS}
+_TESTS = {**MODEL_TESTS, **FAST_TESTS, **PATTERN_TESTS}
 
 
 def _model_test_endpoint(key):
@@ -439,6 +441,10 @@ def _model_test_endpoint(key):
         f"MODEL TEST - {spec['label']} ({spec['model']}): fastv4.4 with up to 5 similar whitelisted cases, "
         "the compact prompt and a 4,096-token window, aiming at about 5 s per AI call."
         if key in FAST_TESTS else
+        f"MODEL TEST - {spec['label']} ({spec['model']}): exact repeat / score < 0.80 -> CLEAR; otherwise every past "
+        "whitelisting of the same listed entity and the analysts' notes go to the AI, which decides whether the hit "
+        "fits the whitelisted pattern (CLEAR) or needs review (REVIEW). No field-by-field checks."
+        if key in PATTERN_TESTS else
         f"MODEL TEST - {spec['label']} ({spec['model']}): fastv4.4 with up to 10 similar whitelisted cases, the "
         "AI call made by this model with thinking on (12,288-token window).") + (
         " Adds model_test: the AI's own decision before Python's checks, timings and the model's thinking.")
