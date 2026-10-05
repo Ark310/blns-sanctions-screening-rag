@@ -1,5 +1,6 @@
-"""PATTERN model test (/adjudicate/modeltest/pattern-gpt-oss-20b): past whitelistings of the
-same listed entity + the analysts' notes; the AI decides CLEAR / REVIEW. Fakes only."""
+"""PATTERN model test (/adjudicate/modeltest/pattern-gpt-oss-20b): Python scores whitelisted alerts on the
+entity name only (top 5); 90%+ go to the AI with the raw XML_LISTINGs and the analysts' notes; none -> REVIEW
+without AI. Fakes only; a temporary SQLite history."""
 from dataclasses import dataclass
 
 import pytest
@@ -8,7 +9,8 @@ from fastapi.testclient import TestClient
 from app.api import app
 from app.config import Settings
 from app.deps import get_deps
-from app.pipeline_model_test_pattern import MAX_ENTRIES, NUM_CTX, PATTERN_TESTS, adjudicate_pattern_model_test
+from app.pipeline_model_test_pattern import (NUM_CTX, PASS_MARK, PATTERN_TESTS, TOP, adjudicate_pattern_model_test,
+                                             entity_name_similarity)
 from app.prompts_model_test_pattern import PATTERN_SYSTEM
 from models.adjudication import CaseInput
 from models.schemas import CaseRecord
@@ -25,25 +27,27 @@ class FakeLLM:
         self.calls.append(dict(system=system, user=user, model=model, think=think, num_ctx=num_ctx))
         if self.error:
             raise self.error
-        return schema.model_validate(self.out), dict(model=model, load_s=0.1, prompt_tokens=700, prompt_s=0.1,
+        return schema.model_validate(self.out), dict(model=model, load_s=0.1, prompt_tokens=900, prompt_s=0.1,
                                                      output_tokens=50, output_s=2.0, total_s=2.5, thinking="t",
                                                      attempts=1)
 
 
-def _seed(h, cid, customer, listed="Pacific Financial Group", note="legitimate US business, not the listed entity"):
+def _seed(h, cid, customer, listed="Pacific Financial Group", note="legitimate US business, not the listed entity",
+          listing=LISTING):
     h.upsert([CaseRecord(id=cid, document=f"Screened party: {customer}, US.",
                          metadata={"verdict": "likely_not_match", "remarks": note, "listed_name": listed})],
              names={cid: customer},
              alerts={cid: dict(search_fields="Name,Country", search_fields_value=f"{customer},United States",
-                               entity_name=listed, best_name=None, full_name=None, listing=LISTING, file_date=None)})
+                               entity_name=listed, best_name=None, full_name=None, listing=listing, file_date=None)})
 
 
 @pytest.fixture
 def history(tmp_path):
     h = HistoryStore(str(tmp_path / "h.db"))
     _seed(h, "W1", "Pacific Financial Services LLC")
-    _seed(h, "W2", "Other Customer Inc")                                    # same listing, another customer
-    _seed(h, "X1", "Pacific Financial Services LLC", listed="Totally Different Bank")   # other listing
+    _seed(h, "W2", "Other Customer Inc", note="different company, not the listed entity")
+    _seed(h, "X1", "Pacific Financial Services LLC", listed="National Bank of Peru",
+          listing="Listed Name: National Bank of Peru  Country: Peru  ")
     return h
 
 
@@ -61,101 +65,66 @@ def _j(decision="CLEAR", cited=("W1",)):
     return {"decision": decision, "cited_cases": list(cited), "confidence": 0.9, "reasoning": "r"}
 
 
-NEW_CUSTOMER = "Pacific Financial Partners Inc | United States | Alabama"
+def test_entity_name_similarity_is_the_lower_of_both_directions():
+    assert entity_name_similarity("Pacific Financial Group", "Pacific Financial Group") == 1.0
+    assert entity_name_similarity("Asia Trading", "ASIA SUN TRADING CO. LTD.") < PASS_MARK
 
 
-def test_the_same_customer_already_whitelisted_is_clear_without_ai(history):
+def test_only_entity_names_90_or_more_go_to_the_ai_with_raw_listings_and_notes(history):
     llm = FakeLLM(_j())
-    r = _run(llm, history)                       # Pacific Financial Services ~ Pacific Financial Services LLC
-    assert (r.disposition, r.rule_applied, llm.calls) == ("CLEAR", "same_customer_whitelisted_before", [])
-    assert r.cited_case_ids == ["W1"]
-
-
-def test_the_pattern_is_every_whitelisting_of_the_same_listed_entity(history):
-    llm = FakeLLM(_j())
-    r = _run(llm, history, _case(NEW_CUSTOMER))
-    ids = [e["case_id"] for e in r.similar_whitelisted]
-    assert set(ids) == {"W1", "W2"}                                          # X1 is another listing
+    r = _run(llm, history)
+    ids = {e["case_id"] for e in r.similar_whitelisted}
+    assert ids == {"W1", "W2"}                                        # X1 (another entity name) is below 90%
     call = llm.calls[0]
     assert (call["system"], call["model"], call["think"], call["num_ctx"]) == (PATTERN_SYSTEM, "gpt-oss:20b", "low", NUM_CTX)
-    assert "legitimate US business" in call["user"] and "NEW HIT" in call["user"]
+    assert call["user"].count("XML_LISTING:") == 3                    # the new hit + 2 whitelisted
+    assert "legitimate US business" in call["user"] and "different company" in call["user"]
 
 
-def test_identical_notes_of_the_same_customer_are_merged(tmp_path):
+def test_the_same_customer_is_not_cleared_without_the_ai(history):
+    llm = FakeLLM(_j("CLEAR", ["W1"]))
+    r = _run(llm, history)
+    assert len(llm.calls) == 1 and (r.disposition, r.rule_applied) == ("CLEAR", "fits_whitelisted_pattern")
+
+
+def test_nothing_at_90_percent_is_review_without_ai(history):
+    llm = FakeLLM(_j())
+    other = "Listed Name: National Holdings Group  Country: United States  "
+    r = _run(llm, history, CaseInput(id="N2", search_fields="Name, Country", search_fields_value="National Holdings Group | United States",
+                                     xml_entity_name="National Holdings Group", xml_listing=other))
+    assert (r.disposition, r.rule_applied, llm.calls) == ("REVIEW", "no_entity_name_90", [])
+
+
+def test_top_five_only(tmp_path):
+    h = HistoryStore(str(tmp_path / "h2.db"))
+    for i in range(8):
+        _seed(h, f"W{i:02}", f"Customer {i} Inc", listing=LISTING + f"Reference No.: {i}  ")
+    llm = FakeLLM(_j("REVIEW", []))
+    r = _run(llm, h)
+    assert len(r.model_test["entity_scores"]) == TOP == 5 and len(r.similar_whitelisted) == 5
+
+
+def test_identical_listing_and_note_are_merged(tmp_path):
     h = HistoryStore(str(tmp_path / "h3.db"))
     for i in range(3):
         _seed(h, f"S{i}", "Same Customer Inc")
     llm = FakeLLM(_j("REVIEW", []))
-    _run(llm, h, _case(NEW_CUSTOMER))
-    assert llm.calls[0]["user"].count("customer Same Customer Inc") == 1 and "(x3)" in llm.calls[0]["user"]
-
-
-def test_a_cited_clear_whitelists_the_hit(history):
-    r = _run(FakeLLM(_j("CLEAR", ["W1"])), history, _case(NEW_CUSTOMER))
-    assert (r.disposition, r.rule_applied, r.cited_case_ids) == ("CLEAR", "fits_whitelisted_pattern", ["W1"])
+    _run(llm, h)
+    assert "(x3)" in llm.calls[0]["user"] and llm.calls[0]["user"].count("XML_LISTING:") == 2
 
 
 def test_a_clear_citing_nothing_shown_goes_to_review(history):
-    r = _run(FakeLLM(_j("CLEAR", ["NOPE"])), history, _case(NEW_CUSTOMER))
+    r = _run(FakeLLM(_j("CLEAR", ["NOPE"])), history)
     assert (r.disposition, r.rule_applied) == ("REVIEW", "clear_without_valid_citation")
 
 
 def test_review_from_the_ai_stays_review(history):
-    assert _run(FakeLLM(_j("REVIEW", [])), history, _case(NEW_CUSTOMER)).rule_applied == "does_not_fit_pattern"
-
-
-def test_no_whitelisted_pattern_is_review_without_ai(history):
-    llm = FakeLLM(_j())
-    other = "Listed Name: Unknown Holdings  Country: Peru  "
-    r = _run(llm, history, CaseInput(id="N2", search_fields="Name", search_fields_value="Unknown Holdings",
-                                     xml_entity_name="Unknown Holdings", xml_listing=other))
-    assert (r.disposition, r.rule_applied, llm.calls) == ("REVIEW", "no_whitelisted_pattern", [])
-
-
-def test_no_field_checks_are_sent_to_the_ai(history):
-    llm = FakeLLM(_j())
-    _run(llm, history, _case(NEW_CUSTOMER))
-    assert "STILL HOLDS" not in llm.calls[0]["user"] and "Country: ours" not in llm.calls[0]["user"]
-
-
-def test_same_name_but_a_different_listed_entity_is_not_the_pattern(tmp_path):
-    # identical listed name, but the listings describe different entities (different countries)
-    h = HistoryStore(str(tmp_path / "h4.db"))
-    other = "Listed Name: Pacific Financial Group  Country: Peru  City: Lima  "
-    h.upsert([CaseRecord(id="P1", document="Screened party: Some Customer Inc, US.",
-                         metadata={"verdict": "likely_not_match", "remarks": "not the entity", "listed_name": "Pacific Financial Group"})],
-             names={"P1": "Some Customer Inc"},
-             alerts={"P1": dict(search_fields="Name,Country", search_fields_value="Some Customer Inc,United States",
-                                entity_name="Pacific Financial Group", best_name=None, full_name=None, listing=other,
-                                file_date=None)})
-    llm = FakeLLM(_j())
-    r = _run(llm, h, _case(NEW_CUSTOMER))
-    assert (r.disposition, r.rule_applied, llm.calls) == ("REVIEW", "no_whitelisted_pattern", [])
-
-
-def test_similar_listing_reads_the_xml_listing_details():
-    from app.pipeline_model_test_pattern import similar_listing
-    a = ("Entity Name: Wealth-incomeearners Reference No.: Reason: Unauthorised - Firms, Individuals and Overseas Firms "
-         "Notes:This firm is not authorised. Address Information  -----  Address Type: Current Street 1: 360 Main St "
-         "City: Winnipeg State: MB Country: CANADA Postal Code: R3C 3Z3 AKA Listing NOT AVAILABLE")
-    b = a.replace("Notes:This firm is not authorised.", "Notes:Updated warning text.")
-    c = a.replace("Country: CANADA", "Country: PERU").replace("City: Winnipeg State: MB", "City: Lima State: LI")
-    assert similar_listing(a, b)[0] and "reason" in similar_listing(a, b)[1]
-    assert similar_listing(a, c) == (False, "countries differ")
+    assert _run(FakeLLM(_j("REVIEW", [])), history).rule_applied == "does_not_fit_pattern"
 
 
 def test_a_failed_ai_call_is_review(history):
-    r = _run(FakeLLM(error=RuntimeError("down")), history, _case(NEW_CUSTOMER))
+    r = _run(FakeLLM(error=RuntimeError("down")), history)
     assert (r.disposition, r.rule_applied) == ("REVIEW", "ai_error") and "down" in r.model_test["error"]
-
-
-def test_at_most_eight_entries(tmp_path):
-    h = HistoryStore(str(tmp_path / "h2.db"))
-    for i in range(12):
-        _seed(h, f"W{i:02}", f"Customer {i} Inc")
-    llm = FakeLLM(_j("REVIEW", []))
-    r = _run(llm, h, _case(NEW_CUSTOMER))
-    assert len(r.similar_whitelisted) == MAX_ENTRIES == 8 and llm.calls[0]["user"].count("customer ") == 4
 
 
 @dataclass
