@@ -1,0 +1,132 @@
+"""PATTERN model test (/adjudicate/modeltest/pattern-gpt-oss-20b): past whitelistings of the
+same listed entity + the analysts' notes; the AI decides CLEAR / REVIEW. Fakes only."""
+from dataclasses import dataclass
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api import app
+from app.config import Settings
+from app.deps import get_deps
+from app.pipeline_model_test_pattern import MAX_ENTRIES, NUM_CTX, PATTERN_TESTS, adjudicate_pattern_model_test
+from app.prompts_model_test_pattern import PATTERN_SYSTEM
+from models.adjudication import CaseInput
+from models.schemas import CaseRecord
+from rag.history import HistoryStore
+
+LISTING = "Listed Name: Pacific Financial Group  Country: United States  City: New York  "
+
+
+class FakeLLM:
+    def __init__(self, out=None, error=None):
+        self.out, self.error, self.calls = out, error, []
+
+    def chat_json_traced(self, system, user, schema, model=None, think=None, num_ctx=None, timeout=None):
+        self.calls.append(dict(system=system, user=user, model=model, think=think, num_ctx=num_ctx))
+        if self.error:
+            raise self.error
+        return schema.model_validate(self.out), dict(model=model, load_s=0.1, prompt_tokens=700, prompt_s=0.1,
+                                                     output_tokens=50, output_s=2.0, total_s=2.5, thinking="t",
+                                                     attempts=1)
+
+
+def _seed(h, cid, customer, listed="Pacific Financial Group", note="legitimate US business, not the listed entity"):
+    h.upsert([CaseRecord(id=cid, document=f"Screened party: {customer}, US.",
+                         metadata={"verdict": "likely_not_match", "remarks": note, "listed_name": listed})],
+             names={cid: customer},
+             alerts={cid: dict(search_fields="Name,Country", search_fields_value=f"{customer},United States",
+                               entity_name=listed, best_name=None, full_name=None, listing=LISTING, file_date=None)})
+
+
+@pytest.fixture
+def history(tmp_path):
+    h = HistoryStore(str(tmp_path / "h.db"))
+    _seed(h, "W1", "Pacific Financial Services LLC")
+    _seed(h, "W2", "Other Customer Inc")                                    # same listing, another customer
+    _seed(h, "X1", "Pacific Financial Services LLC", listed="Totally Different Bank")   # other listing
+    return h
+
+
+def _case(value="Pacific Financial Services | United States | Alabama", listing=LISTING):
+    return CaseInput(id="NEW", search_fields="Name, Country, Province", search_fields_value=value,
+                     xml_entity_type="Corporation", xml_entity_name="Pacific Financial Group", xml_listing=listing)
+
+
+def _run(llm, history, case=None):
+    return adjudicate_pattern_model_test("pattern-gpt-oss-20b", case or _case(), llm=llm, store=None, history=history,
+                                         settings=Settings(_env_file=None))
+
+
+def _j(decision="CLEAR", cited=("W1",)):
+    return {"decision": decision, "cited_cases": list(cited), "confidence": 0.9, "reasoning": "r"}
+
+
+def test_the_pattern_is_every_whitelisting_of_the_same_listed_entity(history):
+    llm = FakeLLM(_j())
+    r = _run(llm, history)
+    ids = [e["case_id"] for e in r.similar_whitelisted]
+    assert set(ids) == {"W1", "W2"} and ids[0] == "W1"                     # closest customer first; X1 is another listing
+    call = llm.calls[0]
+    assert (call["system"], call["model"], call["think"], call["num_ctx"]) == (PATTERN_SYSTEM, "gpt-oss:20b", "low", NUM_CTX)
+    assert "legitimate US business" in call["user"] and "Our side:" in call["user"]
+
+
+def test_a_cited_clear_whitelists_the_hit(history):
+    r = _run(FakeLLM(_j("CLEAR", ["W1"])), history)
+    assert (r.disposition, r.rule_applied, r.cited_case_ids) == ("CLEAR", "fits_whitelisted_pattern", ["W1"])
+
+
+def test_a_clear_citing_nothing_shown_goes_to_review(history):
+    r = _run(FakeLLM(_j("CLEAR", ["NOPE"])), history)
+    assert (r.disposition, r.rule_applied) == ("REVIEW", "clear_without_valid_citation")
+
+
+def test_review_from_the_ai_stays_review(history):
+    assert _run(FakeLLM(_j("REVIEW", [])), history).rule_applied == "does_not_fit_pattern"
+
+
+def test_no_whitelisted_pattern_is_review_without_ai(history):
+    llm = FakeLLM(_j())
+    other = "Listed Name: Unknown Holdings  Country: Peru  "
+    r = _run(llm, history, CaseInput(id="N2", search_fields="Name", search_fields_value="Unknown Holdings",
+                                     xml_entity_name="Unknown Holdings", xml_listing=other))
+    assert (r.disposition, r.rule_applied, llm.calls) == ("REVIEW", "no_whitelisted_pattern", [])
+
+
+def test_no_field_checks_are_sent_to_the_ai(history):
+    llm = FakeLLM(_j())
+    _run(llm, history)
+    assert "STILL HOLDS" not in llm.calls[0]["user"] and "Country: ours" not in llm.calls[0]["user"]
+
+
+def test_a_failed_ai_call_is_review(history):
+    r = _run(FakeLLM(error=RuntimeError("down")), history)
+    assert (r.disposition, r.rule_applied) == ("REVIEW", "ai_error") and "down" in r.model_test["error"]
+
+
+def test_at_most_eight_entries(tmp_path):
+    h = HistoryStore(str(tmp_path / "h2.db"))
+    for i in range(12):
+        _seed(h, f"W{i:02}", f"Customer {i} Inc")
+    r = _run(FakeLLM(_j("REVIEW", [])), h)
+    assert len(r.similar_whitelisted) == MAX_ENTRIES == 8
+
+
+@dataclass
+class _Deps:
+    settings: object
+    llm: object
+    store: object
+    history: object
+
+
+def test_pattern_endpoint(history):
+    app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(_j()), None, history)
+    try:
+        body = dict(id="A1", search_fields="Name, Country, Province",
+                    search_fields_value="Pacific Financial Services | United States | Alabama",
+                    xml_entity_type="Corporation", xml_entity_name="Pacific Financial Group", xml_listing=LISTING)
+        j = TestClient(app).post("/adjudicate/modeltest/pattern-gpt-oss-20b", json=body).json()
+        assert j["disposition"] == "CLEAR" and j["model_test"]["label"] == PATTERN_TESTS["pattern-gpt-oss-20b"]["label"]
+    finally:
+        app.dependency_overrides.clear()
