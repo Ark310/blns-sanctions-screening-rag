@@ -5,9 +5,12 @@ Pattern = the XML listing (the listed entity as the v2 reader maps it). Steps:
   2. every past whitelisting of the SAME listed entity, whoever the customer was (identical
      listing, the same listed-name words, or listed name score >= 0.95) - the closest customer
      names first, at most 8; none -> REVIEW;
-  3. one AI call: does the new hit fit the pattern the team whitelisted, and does the analysts'
-     reasoning in the notes apply to it? CLEAR or REVIEW - no country / address / DOB checks;
-  4. a CLEAR must cite at least one entry shown, otherwise REVIEW.
+  3. the SAME customer (same name words) already whitelisted against this listed entity -> CLEAR,
+     no AI call;
+  4. otherwise one AI call on at most 4 groups of entries (identical customer + note merged): does
+     the new hit fit the whitelisted pattern, and does the analysts' reasoning apply? CLEAR or REVIEW -
+     no country / address / DOB checks;
+  5. a CLEAR must cite at least one entry shown, otherwise REVIEW.
 """
 from app.comparison import build_comparison_trace, ofac_name_similarity
 from app.ln_parser_v2 import parse_listing as v2_parse_listing
@@ -21,7 +24,8 @@ from app.prompts_model_test_pattern import pattern_prompt
 from models.adjudication import MatchQuality, ModelTestAdjudicationResult, V43Judgement
 from rag.history import fingerprint_of_case, listing_fingerprint_of_case, name_from_search_fields
 
-MAX_ENTRIES = 8
+MAX_ENTRIES = 8          # entries gathered
+MAX_GROUPS = 4           # groups shown to the AI (identical customer + note merged)
 NUM_CTX = 4096
 SAME_LISTED = 0.95
 
@@ -58,11 +62,24 @@ def pattern_entries(case, comparison, history) -> list[dict]:
             continue
         customer = name_from_search_fields(payload.get("search_fields"), payload.get("search_fields_value"))
         out.append(dict(id=cid, record=r, customer=customer, remarks=meta.get("remarks", ""),
+                        same_customer=bool(our_name and customer and _words(our_name) == _words(customer)),
                         their_fields=payload.get("search_fields_value") or "",
                         reasons=history.note_reasons(cid, meta.get("remarks", "")),
                         closeness=ofac_name_similarity(our_name, customer) if our_name and customer else 0.0))
     out.sort(key=lambda e: (-e["closeness"], e["id"]))
     return out[:MAX_ENTRIES]
+
+
+def group_entries(entries) -> list[dict]:
+    """Entries with the same customer and the same note, merged into one group (order kept)."""
+    groups = {}
+    for e in entries:
+        key = (tuple(sorted(_words(e["customer"] or ""))), " ".join((e["remarks"] or "").lower().split()))
+        if key in groups:
+            groups[key]["ids"].append(e["id"])
+        else:
+            groups[key] = dict(e, ids=[e["id"]])
+    return list(groups.values())
 
 
 def adjudicate_pattern_model_test(key, case, *, llm, store, history, settings) -> ModelTestAdjudicationResult:
@@ -109,7 +126,15 @@ def adjudicate_pattern_model_test(key, case, *, llm, store, history, settings) -
                       f"Score {score:.2f} (>= 0.80) and the team has not whitelisted this listed entity before.")
     py_text = (f"Score {score:.2f} (>= 0.80). The team whitelisted this listed entity {len(entries)} time(s) shown: "
                + ", ".join(f"{e['id']} ({e['customer'] or '?'})" for e in entries) + ".")
-    system, user = pattern_prompt(case, entries)
+    same = [e for e in entries if e["same_customer"]]
+    if same:
+        # This very customer was already whitelisted against this listed entity - the pattern, settled.
+        return result("CLEAR", 0.95, "same_customer_whitelisted_before",
+                      py_text + f" This customer ({same[0]['customer']}) was already whitelisted against this listed "
+                      f"entity ({', '.join(e['id'] for e in same)}): \"{(same[0]['remarks'] or '')[:160]}\"",
+                      entries=entries, cited=[e["id"] for e in same])
+    groups = group_entries(entries)[:MAX_GROUPS]
+    system, user = pattern_prompt(case, groups)
     test.update(prompt_text=user, ai_called=True)
     try:
         j, info = llm.chat_json_traced(system, user, V43Judgement, model=spec["model"], think=spec["think"],
@@ -124,7 +149,7 @@ def adjudicate_pattern_model_test(key, case, *, llm, store, history, settings) -
                 output_tokens=info["output_tokens"], output_s=round(info["output_s"], 2),
                 writing_s=round(max(0.0, info["total_s"] - info["load_s"] - info["prompt_s"]), 2),
                 attempts=info["attempts"], thinking=info["thinking"], thinking_words=len(info["thinking"].split()))
-    shown = {e["id"] for e in entries}
+    shown = {i for g in groups for i in g["ids"]}
     cited = [c for c in j.cited_cases if c in shown]
     if j.decision == "CLEAR" and cited:
         return result("CLEAR", j.confidence, "fits_whitelisted_pattern", py_text, ai_text=j.reasoning, entries=entries,

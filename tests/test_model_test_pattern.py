@@ -61,28 +61,47 @@ def _j(decision="CLEAR", cited=("W1",)):
     return {"decision": decision, "cited_cases": list(cited), "confidence": 0.9, "reasoning": "r"}
 
 
+NEW_CUSTOMER = "Pacific Financial Partners Inc | United States | Alabama"
+
+
+def test_the_same_customer_already_whitelisted_is_clear_without_ai(history):
+    llm = FakeLLM(_j())
+    r = _run(llm, history)                       # Pacific Financial Services ~ Pacific Financial Services LLC
+    assert (r.disposition, r.rule_applied, llm.calls) == ("CLEAR", "same_customer_whitelisted_before", [])
+    assert r.cited_case_ids == ["W1"]
+
+
 def test_the_pattern_is_every_whitelisting_of_the_same_listed_entity(history):
     llm = FakeLLM(_j())
-    r = _run(llm, history)
+    r = _run(llm, history, _case(NEW_CUSTOMER))
     ids = [e["case_id"] for e in r.similar_whitelisted]
-    assert set(ids) == {"W1", "W2"} and ids[0] == "W1"                     # closest customer first; X1 is another listing
+    assert set(ids) == {"W1", "W2"}                                          # X1 is another listing
     call = llm.calls[0]
     assert (call["system"], call["model"], call["think"], call["num_ctx"]) == (PATTERN_SYSTEM, "gpt-oss:20b", "low", NUM_CTX)
-    assert "legitimate US business" in call["user"] and "Our side:" in call["user"]
+    assert "legitimate US business" in call["user"] and "NEW HIT" in call["user"]
+
+
+def test_identical_notes_of_the_same_customer_are_merged(tmp_path):
+    h = HistoryStore(str(tmp_path / "h3.db"))
+    for i in range(3):
+        _seed(h, f"S{i}", "Same Customer Inc")
+    llm = FakeLLM(_j("REVIEW", []))
+    _run(llm, h, _case(NEW_CUSTOMER))
+    assert llm.calls[0]["user"].count("customer Same Customer Inc") == 1 and "(x3)" in llm.calls[0]["user"]
 
 
 def test_a_cited_clear_whitelists_the_hit(history):
-    r = _run(FakeLLM(_j("CLEAR", ["W1"])), history)
+    r = _run(FakeLLM(_j("CLEAR", ["W1"])), history, _case(NEW_CUSTOMER))
     assert (r.disposition, r.rule_applied, r.cited_case_ids) == ("CLEAR", "fits_whitelisted_pattern", ["W1"])
 
 
 def test_a_clear_citing_nothing_shown_goes_to_review(history):
-    r = _run(FakeLLM(_j("CLEAR", ["NOPE"])), history)
+    r = _run(FakeLLM(_j("CLEAR", ["NOPE"])), history, _case(NEW_CUSTOMER))
     assert (r.disposition, r.rule_applied) == ("REVIEW", "clear_without_valid_citation")
 
 
 def test_review_from_the_ai_stays_review(history):
-    assert _run(FakeLLM(_j("REVIEW", [])), history).rule_applied == "does_not_fit_pattern"
+    assert _run(FakeLLM(_j("REVIEW", [])), history, _case(NEW_CUSTOMER)).rule_applied == "does_not_fit_pattern"
 
 
 def test_no_whitelisted_pattern_is_review_without_ai(history):
@@ -95,12 +114,12 @@ def test_no_whitelisted_pattern_is_review_without_ai(history):
 
 def test_no_field_checks_are_sent_to_the_ai(history):
     llm = FakeLLM(_j())
-    _run(llm, history)
+    _run(llm, history, _case(NEW_CUSTOMER))
     assert "STILL HOLDS" not in llm.calls[0]["user"] and "Country: ours" not in llm.calls[0]["user"]
 
 
 def test_a_failed_ai_call_is_review(history):
-    r = _run(FakeLLM(error=RuntimeError("down")), history)
+    r = _run(FakeLLM(error=RuntimeError("down")), history, _case(NEW_CUSTOMER))
     assert (r.disposition, r.rule_applied) == ("REVIEW", "ai_error") and "down" in r.model_test["error"]
 
 
@@ -108,8 +127,9 @@ def test_at_most_eight_entries(tmp_path):
     h = HistoryStore(str(tmp_path / "h2.db"))
     for i in range(12):
         _seed(h, f"W{i:02}", f"Customer {i} Inc")
-    r = _run(FakeLLM(_j("REVIEW", [])), h)
-    assert len(r.similar_whitelisted) == MAX_ENTRIES == 8
+    llm = FakeLLM(_j("REVIEW", []))
+    r = _run(llm, h, _case(NEW_CUSTOMER))
+    assert len(r.similar_whitelisted) == MAX_ENTRIES == 8 and llm.calls[0]["user"].count("customer ") == 4
 
 
 @dataclass
