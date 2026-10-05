@@ -17,7 +17,7 @@ import re
 
 from app.comparison import canonical_country
 from app.ln_parser_v2 import parse_listing as v2_parse_listing
-from app.prompts_model_test_fast import _key, our_country
+from app.prompts_model_test_fast import PROVINCE_COUNTRY, _key, our_country
 
 FAST_V2_SYSTEM = (
     "Decide if a NEW watchlist hit can be cleared because the team cleared similar hits before. Python has "
@@ -75,7 +75,17 @@ def listing_places(case, trace) -> dict:
             v = rows[f].candidate_value if f in rows else "unknown"
             if v != "unknown":
                 out[k].append(v)
+    if not out["country"]:
+        for s in out["state"]:
+            c = province_country(s)
+            if c and c not in out["country"]:
+                out["country"].append(c)
     return out
+
+
+def province_country(province) -> str:
+    """Country of a Canadian province / US state as LexisNexis or our side writes it (ON, B.C., Texas)."""
+    return PROVINCE_COUNTRY.get(_key(province), "") or PROVINCE_COUNTRY.get(_key(str(province or "").replace(".", "")), "")
 
 
 def _ours(trace) -> dict:
@@ -171,11 +181,28 @@ def id_fields(fields, values) -> dict:
             out.setdefault("postcode", v)
         elif "address" in l or "street" in l:
             out.setdefault("street", v)
+        elif "country" in l:
+            out.setdefault("country", v)
+        elif "province" in l or "state" in l:
+            out.setdefault("state", v)
     return out
 
 
-def identifiers_match(now: dict, then: dict) -> str:
-    """The identifier (besides the name) showing it is the same customer as when cleared, or ''."""
+# Words that mark our customer as a company (with a declared entity type, or a legal form in the name).
+_COMPANY_FORMS = {"inc", "incorporated", "ltd", "limited", "llc", "llp", "corp", "corporation", "co", "company", "plc",
+                  "pte", "gmbh", "sa", "ag", "bv", "nv", "lp"}
+
+
+def is_company(entity_type, name) -> bool:
+    if (entity_type or "").lower() in ("company", "corporate", "corporation", "entity", "business"):
+        return True
+    return bool(set(_norm(name).replace("&", " ").split()) & _COMPANY_FORMS)
+
+
+def identifiers_match(now: dict, then: dict, company: bool = False) -> str:
+    """The identifier (besides the name) showing it is the same customer as when cleared, or ''.
+    A company has no DOB and often reaches us without a street; for a company the same country
+    (or the same province / state) is enough. A person needs a DOB, postcode or street."""
     if now.get("dob") and then.get("dob") and _ym(now["dob"]) and _ym(now["dob"]) == _ym(then["dob"]):
         return f"DOB {then['dob']}"
     flat = lambda x: re.sub(r"[^a-z0-9]", "", _norm(x))                     # noqa: E731
@@ -184,6 +211,11 @@ def identifiers_match(now: dict, then: dict) -> str:
     a, b = flat(now.get("street")), flat(then.get("street"))
     if a and b and (a == b or (min(len(a), len(b)) >= 6 and (a in b or b in a))):
         return f"street {then['street']}"
+    if company:
+        if now.get("country") and then.get("country") and same_country(now["country"], then["country"]):
+            return f"country {then['country']}"
+        if now.get("state") and then.get("state") and _norm(now["state"]) == _norm(then["state"]):
+            return f"province/state {then['state']}"
     return ""
 
 
@@ -207,10 +239,13 @@ def judge_case(c, ours, places, now_listed, listed_dobs=()) -> tuple[str, list[s
         and not holds_whole_listed_name(c.get("past_ours") or "", now_listed))
     # The SAME CUSTOMER (not just the same name): the name AND a DOB, postcode or street as when
     # cleared. Only then do the analyst's points about the customer (DOB, business, ...) carry over.
-    same_id = identifiers_match(ours.get("ids") or {}, c.get("past_fields") or {}) if names_unchanged else ""
+    company = ours.get("company", False)
+    same_id = identifiers_match(ours.get("ids") or {}, c.get("past_fields") or {}, company) if names_unchanged else ""
     same_customer = bool(same_id)
-    not_proven = ("same name, but no DOB, postcode or street matches the customer cleared then - it may be a "
-                  "different person with the same name")
+    not_proven = (("same name, but neither the country nor the street / postcode matches the company cleared then - "
+                   "it may be a different company with the same name") if company else
+                  ("same name, but no DOB, postcode or street matches the customer cleared then - it may be a "
+                   "different customer with the same name"))
     if not names_unchanged and became_listed:
         return "NO LONGER HOLDS", [f"our customer's name changed from {c.get('past_ours') or '?'} to {ours['name']}, "
                                    f"which is the whole listed name {now_listed} - FAILS"]
@@ -261,12 +296,17 @@ def judge_case(c, ours, places, now_listed, listed_dobs=()) -> tuple[str, list[s
     key = [res for kind, res in results if kind in _KEY_REASONS]
     if key and all(res == "HOLDS" for res in key):
         return "STILL HOLDS", lines                       # an open business / other reason does not block
+    if not key and all(res == "HOLDS" for _, res in results):
+        return "STILL HOLDS", lines                       # e.g. 'legitimate business', same customer confirmed
     return "CAN'T TELL", lines
 
 
 def fast_v2_prompt(case, trace, cases) -> tuple[str, str]:
     ours, places = _ours(trace), listing_places(case, trace)
     ours["ids"] = id_fields(case.search_fields, case.search_fields_value)
+    if ours["country"] and not ours["ids"].get("country"):
+        ours["ids"]["country"] = ours["country"]               # our country read from the province
+    ours["company"] = is_company(case.xml_entity_type, ours["name"])
     parsed_listing = v2_parse_listing(case.xml_listing or "")
     now_listed = case.xml_entity_name or parsed_listing["name"] or "?"
     country_line = (f"- Country: ours {ours['country'] or 'not given'}"

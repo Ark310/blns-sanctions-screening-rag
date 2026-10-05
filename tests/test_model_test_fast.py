@@ -283,7 +283,33 @@ def test_the_same_name_without_a_matching_identifier_is_not_assumed_the_same_cus
     c["past_fields"] = {"street": "12 Other Rd", "postcode": "V1A 1A1"}
     verdict, lines = judge_case(c, dict(_OURS_CA, name="Ian Carlow", dob="", ids={"street": "4600 Lakeview Blvd"}),
                                 _PLACES_MM, "Ian Carlow")
-    assert verdict == "CAN'T TELL" and "different person with the same name" in lines[0]
+    assert verdict == "CAN'T TELL" and "different customer with the same name" in lines[0]
+
+
+def test_a_company_is_the_same_customer_on_name_and_country():
+    c = _c([dict(reason="different business", detail="legitimate US company", level="")],
+           past_ours="Pacific Financial Services LLC", past_listed=["Pacific Financial Group"])
+    c["past_fields"] = {"street": "200 Harbour Blvd", "country": "United States"}
+    ours = dict(_OURS_CA, name="Pacific Financial Services", country="United States", company=True,
+                ids={"country": "United States", "state": "Alabama"})
+    verdict, lines = judge_case(c, ours, {"country": ["Canada"], "state": ["ON"], "city": ["Toronto"]},
+                                "Pacific Financial Group")
+    assert verdict == "STILL HOLDS" and "country United States" in lines[0]
+
+
+def test_a_person_is_not_the_same_customer_on_country_alone():
+    c = _c([dict(reason="different date of birth", detail="1963", level="")],
+           past_ours="Ian Carlow", past_listed=["Ian Carlow"])
+    c["past_fields"] = {"street": "12 Other Rd", "country": "Canada"}
+    ours = dict(_OURS_CA, name="Ian Carlow", dob="", company=False, ids={"country": "Canada"})
+    verdict, _ = judge_case(c, ours, _PLACES_MM, "Ian Carlow")
+    assert verdict == "CAN'T TELL"
+
+
+def test_the_listing_country_is_read_from_its_province():
+    from app.prompts_model_test_fast_v2 import province_country
+    assert province_country("ON") == "Canada" and province_country("B.C.") == "Canada"
+    assert province_country("Texas") == "United States" and province_country("Yangon Region") == ""
 
 
 def test_a_new_dob_matching_the_listing_fails_the_dob_reason():
