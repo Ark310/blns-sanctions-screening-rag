@@ -252,11 +252,12 @@ def test_dotted_province_abbreviations_are_read():
     assert country == "Canada"
 
 
-def test_a_low_score_is_not_cleared_when_our_customer_is_in_the_listings_country(history):
-    # weaker name (0.65+), country Nepal = the listing's: goes on to the cases, not cleared on score
+def test_a_low_score_is_cleared_whatever_the_country(history):
+    # the 'customer in the listing's country' exception was removed: under 0.80 is CLEAR on score
     llm = FakeLLM(_j("FLAG"))
     r = _run("fast5v2-gpt-oss-20b-low", llm, history, _case(value="Maya Sharmaa Devi | Pokhara | Nepal"))
-    assert r.rule_applied != "score_below_threshold" or r.comparison_trace.deterministic_score >= 0.80
+    if r.comparison_trace.deterministic_score < 0.80:
+        assert (r.rule_applied, llm.calls) == ("score_below_threshold", [])
 
 
 def test_a_rename_into_the_listed_name_fails_every_case():
