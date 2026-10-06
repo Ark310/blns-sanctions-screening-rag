@@ -6,3 +6,6 @@ openpyxl>=3.1,<4.0
 ftfy>=6.2,<7.0
 python-multipart>=0.0.9,<1.0
 pytest>=8.2,<9.0
+rapidfuzz>=3.14,<4.0
+pycountry>=24.6
+python-dateutil>=2.9,<3.0
