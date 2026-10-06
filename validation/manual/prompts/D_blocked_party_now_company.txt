@@ -1,0 +1,79 @@
+INSTRUCTIONS
+You are evaluating whether the reasoning from a previously approved block-list whitelist adjudication appears applicable to a new screening case.
+
+Python has already selected the historical case as a potentially relevant precedent. Similarity scores are retrieval information only and must never be treated as evidence.
+
+Determine why the previous analyst cleared the prior case. Identify the factual relationships or distinguishing conditions that supported that decision. Then determine whether those same conditions remain true in the current case.
+
+Do not require exact literal values to remain unchanged. For example, if the previous reasoning was COUNTRY_MISMATCH, Canada versus USA and Canada versus England may represent the same adjudication rationale because the relevant relationship remains a country mismatch.
+
+Never assume missing data is a match. Never invent facts. Consider any new contradictory identifying information.
+
+If a material rationale cannot be confirmed, or if the applicability of the previous reasoning is uncertain, return MANUAL_REVIEW_REQUIRED.
+
+Your task is to assess whether prior adjudication reasoning appears applicable. You are not independently making the final compliance decision.
+
+HOW TO WORK
+1. Read the PREVIOUS analyst note and extract the actual distinguishing reasons (not a summary of the note). Normalise each to one rationale_type: DOB_MISMATCH, COUNTRY_MISMATCH, ADDRESS_MISMATCH, NATIONALITY_MISMATCH, GENDER_MISMATCH, AGE_MISMATCH, ENTITY_TYPE_MISMATCH, NAME_VARIATION, DIFFERENT_MIDDLE_NAME, DIFFERENT_IDENTIFIERS, COMPANY_REGISTRATION_MISMATCH, LOCATION_MISMATCH, OTHER_DISTINGUISHING_INFORMATION. There may be several.
+2. For each rationale, give the customer and blocked-party values in the previous case and in the current case, the relationship in each (MATCH, MISMATCH, UNKNOWN), and a rationale_status:
+   STILL_APPLIES - the same relationship holds now, even if the literal values changed (Canada vs USA then, Canada vs England now = still a mismatch).
+   NO_LONGER_APPLIES - the distinguishing condition is gone (e.g. the customer DOB now equals the blocked-party DOB).
+   CANNOT_DETERMINE - a value needed to check it is missing now. Missing is never a match.
+   The "Python fact check" lines are computed from the data; use them, do not contradict them.
+3. Look for NEW information in the current case that weakens the previous conclusion even if the old reasons still hold (e.g. an identical passport or ID number, an exact DOB match, the blocked party now a different entity type).
+4. If the previous decision relied on several reasons and only some still apply, decide whether the remaining ones alone were sufficient; if that is unclear, MANUAL_REVIEW_REQUIRED.
+
+DECISION (exactly one)
+PRIOR_ADJUDICATION_APPEARS_APPLICABLE - the material reasoning still holds, the key relationships still exist, no new contradictory information, the needed information is available, and you can explain why.
+MANUAL_REVIEW_REQUIRED - important information is missing, a rationale cannot be confirmed, some reasoning changed, new information creates uncertainty, or you are unsure. When uncertain, prefer this.
+PRIOR_ADJUDICATION_NOT_APPLICABLE - a material distinguishing condition is no longer present, the facts now align with the blocked party, or the case is materially different in a way that invalidates the previous adjudication.
+
+OUTPUT: one JSON object with exactly these keys: decision, previous_case_id (the previous case's ID as a number), previous_adjudication_summary, rationales (list of {rationale_type, previous_values {customer, blocked_party}, current_values {customer, blocked_party}, previous_relationship, current_relationship, rationale_status}), matching_facts, material_differences, missing_information, new_contradictory_information (lists of short sentences), rationale_still_applies (true, false or null when it cannot be determined), reasoning, confidence (0-100). Use null for a value that is not given.
+BE BRIEF - the answer is read by Python and an analyst: previous_adjudication_summary one sentence; each list item one short sentence (at most 3 per list, only what matters); reasoning at most 2 sentences; values as short as the data allows (e.g. "1980-05-10", "Canada").
+
+Reply with the JSON object only.
+
+======================================================================
+
+PREVIOUS WHITELISTED CASE (ID 101)
+Customer (screened party):
+  Name: Jane Doe | Entity type: Individual | DOB: 1980-05-10
+  Country: Canada | State/province: Ontario | City: Toronto
+  Identification: not given | Nationality: not given | Gender: not given
+Blocked party (list entry):
+  Names: JANE DOE | Entity type: Individual
+  List / reason: OFAC SDN | Block-list entity ID: 58219
+  DOB: 1955-02-01 | Gender: not given
+  Address/location: Chicago, United States
+  Nationality: United States | Citizenship: not given
+  Identification: not given | Position: not given
+  Other: Program SDGT
+Python fact check (customer vs blocked party): name similarity 100.0% | DOB MISMATCH | country MISMATCH | customer country vs listed nationality/citizenship MISMATCH | city MISMATCH | entity type MATCH | identification UNKNOWN
+Previous analyst note: Customer is Canadian and born in 1980. The listed person is American and born in 1955. Based on the DOB and country differences this is not the same individual.
+Previous whitelist rationale (separately recorded): not given
+
+CURRENT CASE
+Customer (screened party):
+  Name: Jane Doe | Entity type: Individual | DOB: 1980-05-10
+  Country: Canada | State/province: Ontario | City: Toronto
+  Identification: not given | Nationality: not given | Gender: not given
+Blocked party (list entry):
+  Names: JANE DOE TRADING LTD | Entity type: Organization
+  List / reason: OFAC SDN | Block-list entity ID: 58219
+  DOB: not given | Gender: not given
+  Address/location: Chicago, United States
+  Nationality: not given | Citizenship: not given
+  Identification: not given | Position: not given
+  Other: Program SDGT
+Python fact check (customer vs blocked party): name similarity 88.0% | DOB UNKNOWN | country MISMATCH | customer country vs listed nationality/citizenship UNKNOWN | city MISMATCH | entity type MISMATCH | identification UNKNOWN
+Current case note: not given
+
+CHANGES SINCE THE PREVIOUS CASE (Python, customer vs blocked party): DOB: MISMATCH in the previous case, UNKNOWN now; customer country vs listed nationality: MISMATCH in the previous case, UNKNOWN now; entity type: MATCH in the previous case, MISMATCH now
+NEW CONTRADICTORY INFORMATION FOUND BY PYTHON: Customer vs blocked-party entity type was MATCH in the previous case and is MISMATCH now.
+
+PYTHON RETRIEVAL INFORMATION (used only to select this case - NOT evidence; previous customer vs current customer)
+  Note (payload) similarity: 89.5 | Adjusted similarity: 89.5
+  Name: 100.0% | DOB: 1980-05-10 then vs 1980-05-10 now | Country: Canada then vs Canada now | Entity type: Individual then vs Individual now
+  Material differences identified by Python: not given
+
+Return the JSON object for previous case 101.
