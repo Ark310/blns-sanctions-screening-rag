@@ -167,19 +167,6 @@ class _Deps:
     history: object
 
 
-def test_fastv4_3_endpoint(history):
-    _seed(history, "W1")
-    app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(_j("CLEAR", ["W1"])),
-                                                       FakeStore(), history)
-    try:
-        body = {"id": "A1", "search_fields": "Name, City, Country", "search_fields_value": "Maya Sharma | Pokhara | Nepal",
-                "xml_entity_name": "Maya Sharma", "xml_listing": LISTING}
-        j = TestClient(app).post("/adjudicate/fastv4.3", json=body).json()
-        assert j["disposition"] == "CLEAR" and j["similar_whitelisted"] and j["python_reasoning"]
-    finally:
-        app.dependency_overrides.clear()
-
-
 # --- a CLEAR must rest on a cited case whose analyst reason still holds -------------------
 
 def test_clear_on_a_reason_that_fails_becomes_flag(history):

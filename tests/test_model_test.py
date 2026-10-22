@@ -123,20 +123,6 @@ class _Deps:
     history: object
 
 
-@pytest.mark.parametrize("key", list(MODEL_TESTS))
-def test_one_endpoint_per_model(history, key):
-    app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(_j("FLAG")),
-                                                       FakeStore(), history)
-    try:
-        body = {"id": "A1", "search_fields": "Name, City, Country",
-                "search_fields_value": "Maya Sharma | Kathmandu | Nepal",
-                "xml_entity_name": "Maya Sharma", "xml_listing": LISTING}
-        j = TestClient(app).post(f"/adjudicate/modeltest/{key}", json=body).json()
-        assert j["model_test"]["label"] == MODEL_TESTS[key]["label"] and j["disposition"] == "FLAG"
-    finally:
-        app.dependency_overrides.clear()
-
-
 def test_qwen3_30b_a3b_thinking_is_a_model_test():
     assert MODEL_TESTS["qwen3-30b-a3b-thinking"] == dict(model="qwen3:30b-a3b-thinking-2507-q4_K_M", think=True,
                                                          label="Qwen3 30B-A3B Thinking (2507)")

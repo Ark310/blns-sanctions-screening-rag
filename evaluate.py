@@ -10,7 +10,7 @@ import argparse
 from app.config import get_settings
 from app.llm import LLMClient
 from app.pipeline import adjudicate
-from app.api import row_to_caseinput
+from models.adjudication import CaseInput
 from ingest.ingest import load_rows, _parse_id, row_to_record
 from ingest.verdict import extract_verdict
 from ingest.parse import normalize_text
@@ -24,6 +24,29 @@ _MAP = {
     "unclear": "REVIEW",
 }
 
+
+
+def _to_float(v):
+    try:
+        return float(v) if v is not None and str(v).strip() != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def row_to_caseinput(row: dict) -> CaseInput:
+    """An export row as the old pipeline's input (was in app/api.py with /adjudicate/batch)."""
+    rid = _parse_id(row.get("ID"))
+    return CaseInput(
+        id=rid,
+        search_fields=row.get("SEARCH_FIELDS"),
+        search_fields_value=row.get("SEARCH_FIELDS_VALUE"),
+        xml_entity_name=row.get("XML_ENTITY_NAME"),
+        xml_best_name=row.get("XML_BEST_NAME"),
+        xml_full_name=row.get("XML_FULL_NAME"),
+        xml_entity_score=_to_float(row.get("XML_ENTITY_SCORE")),
+        xml_score=_to_float(row.get("XML_SCORE")),
+        xml_listing=row.get("XML_LISTING"),
+    )
 
 def expected_disposition(verdict_label: str) -> str:
     """Map a historical analyst verdict label to a disposition for comparison."""

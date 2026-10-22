@@ -287,14 +287,3 @@ class _Deps:
     history: object
 
 
-def test_fastv3_endpoint_returns_the_new_fields(history):
-    app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(), FakeStore(), history)
-    try:
-        body = {"id": "A1", "search_fields": "Name, Country", "search_fields_value": "maya sharma | Canada",
-                "xml_entity_name": "Maya Sharma", "xml_listing": "Listed Name: Maya Sharma  Country: Nepal  "}
-        j = TestClient(app).post("/adjudicate/fastv3", json=body).json()
-        assert j["disposition"] == "CLEAR" and j["llm_called"] is False
-        assert j["gate"] == GATE_BELOW_THRESHOLD and j["risk_rating"] == "Low"
-        assert j["rule_applied"] == "score_below_threshold" and j["risk_sources"]
-    finally:
-        app.dependency_overrides.clear()

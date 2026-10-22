@@ -135,13 +135,3 @@ class _Deps:
     history: object
 
 
-def test_pattern_endpoint(history):
-    app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(_j()), None, history)
-    try:
-        body = dict(id="A1", search_fields="Name, Country, Province",
-                    search_fields_value="Pacific Financial Services | United States | Alabama",
-                    xml_entity_type="Corporation", xml_entity_name="Pacific Financial Group", xml_listing=LISTING)
-        j = TestClient(app).post("/adjudicate/modeltest/pattern-gpt-oss-20b", json=body).json()
-        assert j["disposition"] == "CLEAR" and j["model_test"]["label"] == PATTERN_TESTS["pattern-gpt-oss-20b"]["label"]
-    finally:
-        app.dependency_overrides.clear()

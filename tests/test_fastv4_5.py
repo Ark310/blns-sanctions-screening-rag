@@ -136,19 +136,6 @@ class _Deps:
     history: object
 
 
-def test_fastv4_5_endpoint(history):
-    _seed(history, "L1", name="JOHN OTHER")
-    app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(_j("CLEAR", ["L1"])),
-                                                       FakeStore(), history)
-    try:
-        body = {"id": "A1", "search_fields": "Name, City, Country", "search_fields_value": "Maya Sharma | Pokhara | Nepal",
-                "xml_entity_name": "Maya Sharma", "xml_listing": LISTING}
-        j = TestClient(app).post("/adjudicate/fastv4.5", json=body).json()
-        assert j["disposition"] == "CLEAR" and j["similar_whitelisted"][0]["matched_on"] == "listed name"
-    finally:
-        app.dependency_overrides.clear()
-
-
 def test_v45_uses_the_larger_context_window(history):
     _seed(history, "L1", name="JOHN OTHER")
     llm = FakeLLM(_j("CLEAR", ["L1"]))

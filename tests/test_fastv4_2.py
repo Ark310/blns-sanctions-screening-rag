@@ -166,13 +166,3 @@ class _Deps:
     history: object
 
 
-def test_fastv4_2_endpoint(history):
-    _seed(history, "P1", "likely_match", remarks="POSITIVE MATCH")
-    app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(), FakeStore(), history)
-    try:
-        body = {"id": "A1", "search_fields": "Name, City, Country", "search_fields_value": "Maya Sharma | Kathmandu | Nepal",
-                "xml_entity_name": "Maya Sharma", "xml_listing": LISTING}
-        j = TestClient(app).post("/adjudicate/fastv4.2", json=body).json()
-        assert j["rule_applied"] == "rule1_confirmed_same_customer" and j["disposition"] == "REVIEW"
-    finally:
-        app.dependency_overrides.clear()

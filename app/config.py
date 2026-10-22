@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.0
     llm_max_retries: int = 2
     api_key: str | None = None
+    groq_api_key: str | None = None             # BLNS_GROQ_API_KEY; else GROQ_API_KEY (app/groq_ai.py)
 
 
 @lru_cache

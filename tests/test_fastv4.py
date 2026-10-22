@@ -191,15 +191,3 @@ class _Deps:
     history: object
 
 
-def test_fastv4_endpoint_returns_the_evidence(history):
-    _seed(history, "P1", "likely_not_match")
-    app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(_j("P1")),
-                                                       FakeStore(), history)
-    try:
-        body = {"id": "A1", "search_fields": "Name, Country", "search_fields_value": "Maya Sharma, Canada",
-                "xml_entity_name": "Maya Sharma", "xml_listing": LISTING}
-        j = TestClient(app).post("/adjudicate/fastv4", json=body).json()
-        assert j["disposition"] == "CLEAR" and j["precedent_evidence"]["case_id"] == "P1"
-        assert j["precedents_considered"]
-    finally:
-        app.dependency_overrides.clear()

@@ -133,19 +133,6 @@ class _Deps:
     history: object
 
 
-@pytest.mark.parametrize("key", list(FAST_TESTS))
-def test_one_endpoint_per_fast_setup(history, key):
-    app.dependency_overrides[get_deps] = lambda: _Deps(Settings(_env_file=None), FakeLLM(_j("FLAG")), FakeStore(),
-                                                       history)
-    try:
-        body = {"id": "A1", "search_fields": "Name, City, Country", "search_fields_value": "Maya Sharma | Pokhara | Nepal",
-                "xml_entity_name": "Maya Sharma", "xml_listing": LISTING}
-        j = TestClient(app).post(f"/adjudicate/modeltest/{key}", json=body).json()
-        assert j["model_test"]["label"] == FAST_TESTS[key]["label"] and j["disposition"] == "FLAG"
-    finally:
-        app.dependency_overrides.clear()
-
-
 # --- v2: cases handed to the model already judged -----------------------------------------
 from app.prompts_model_test_fast_v2 import FAST_V2_SYSTEM, judge_case  # noqa: E402
 
