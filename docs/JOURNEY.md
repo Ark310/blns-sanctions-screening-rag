@@ -284,9 +284,10 @@ Uncommitted work, captured from the working tree (`validate_ai.py`, `validation/
 | 14 Oct | the "complicated case", 3 runs per model | qwen **3/3** right; both gpt-oss models 0/3 (but safely MANUAL); **no false clears by any model** |
 | 20–21 Oct | 26 hits through the full flow against 19,992 whitelisted records | 26/26 right for local and Groq, 0 false clears, 21 decided by Python alone; 19.8 s vs 3.9 s per AI call; about $0.18 at Groq paid rates |
 
-**Decision: Groq qwen.** It was the most accurate on the hard cases and about five times faster per
-call. It is a deliberate trade-off against the original offline-only rule: data now leaves the
-server, which is why every model comparison here used invented parties only.
+**Outcome: a configurable model.** In these tests Groq qwen was the most accurate on the hard cases
+and about five times faster per call than the local model. The model call was therefore made
+configurable: a local model, or a hosted LLM provider (Groq, as tested). Every comparison here used
+invented parties only.
 
 ## 11. Fresh start for clients (22–26 Oct)
 
@@ -305,7 +306,7 @@ The last stage rebuilt the engine around the client's own data instead of the sc
 - **`app/ai_review.py`**: one strict-JSON AI call **per** similar whitelisted record, so reasoning
   from different cases is never blended; Python then corrects unsupported facts and downgrades an
   unconfirmed "applicable".
-- `POST /match/local` (Ollama gpt-oss 20B) and `POST /match/groq` (Groq qwen3.8-27b) differ only in
+- `POST /match/local` (Ollama gpt-oss 20B) and `POST /match/groq` (a configurable hosted LLM provider: Groq qwen3.8-27b, as tested) differ only in
   the chat function. The `/adjudicate/fast*` and model-test routes left the API.
 - 26 Oct: ten Swagger cases across three clients, including cross-client isolation and a missing
   `ClientID` (`validation/clients/`; the generated cases came from a real export and are not included).
@@ -322,7 +323,7 @@ changed. **ClearScreen** 1.0.0 shipped that day; see
 | Deterministic score with the 0.80 gate (clears most alerts with no AI) | Fine-tuning (§1) |
 | The LexisNexis listing parser v2 | The Chroma RAG corpus over free-text remarks |
 | "The AI judges whether the analyst's reason still holds; Python checks every fact" | LLM-classified risk |
-| Exact-repeat clearing, abstain to REVIEW | Fully offline local models (replaced by Groq after testing) |
+| Exact-repeat clearing, abstain to REVIEW | A fixed local model (made configurable: local or a hosted provider) |
 | Measuring every change on the same inputs | The IIS .NET bridge (replaced by Caddy + Cloudflare) |
 
 ---

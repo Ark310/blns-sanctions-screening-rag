@@ -46,8 +46,8 @@ flowchart TD
     PY --> D[CLEAR prior_adjudication_applicable ·<br/>REVIEW manual_review_required ·<br/>FLAG prior_adjudication_not_applicable]
 ```
 
-The two endpoints differ only in the chat function: Ollama `gpt-oss:20b` on the machine, or Groq
-Cloud `qwen/qwen3.8-27b` (key from `BLNS_GROQ_API_KEY` / `GROQ_API_KEY`, never logged). Records
+The two endpoints differ only in the chat function: Ollama `gpt-oss:20b` on the machine, or a
+configurable hosted LLM provider (Groq `qwen/qwen3.8-27b`, as tested; key from `BLNS_GROQ_API_KEY` / `GROQ_API_KEY`, never logged). Records
 are added with `POST /whitelist/add` (one or a list; `ClientID` + `Unique_ID` identify a record).
 [`examples/synthetic_whitelist.json`](../examples/synthetic_whitelist.json) and
 [`examples/synthetic_alerts.json`](../examples/synthetic_alerts.json) exercise every deterministic branch.

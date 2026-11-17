@@ -36,7 +36,7 @@ the history and measured against the one before:
 | 1 | 6–14 Jul | Fine-tune a small local model on 134,952 labelled decisions (`prototype/finetune/`) | Loss 1.80 → 0.13, but it parroted boilerplate and could not cite precedent. Dropped. |
 | 2 | 14 Jul – 23 Sep | Grounded RAG: deterministic comparison trace + LLM over 1,271 past analyst decisions (Ollama, Chroma), tags v0.1.0 – v0.6.0 | 72–80% directional agreement; OFAC-style name scoring 48/50 on a constructed set |
 | 3 | 24 Sep – 5 Oct | **Gate pipelines** `fastv2` … `fastv4.5`: Python clears what it can; the LLM only judges whether a past analyst reason still holds; a model bake-off | 0.27 s per row; **84%** leave-one-out agreement; 108/111 on a 37-alert pack |
-| 4 | 6–26 Oct | Local vs cloud LLM on made-up cases, then a **client-format whitelist** with a per-record AI review that Python fact-checks (`/match/local`, `/match/groq`) | Groq qwen3.8-27b chosen; this design became the product |
+| 4 | 6–26 Oct | Local vs hosted LLMs on made-up cases, then a **client-format whitelist** with a per-record AI review that Python fact-checks (`/match/local`, `/match/groq`) | The model became configurable (local, or a hosted LLM provider: Groq, as tested); this design became the product |
 
 The core rule that survived every iteration: **an alert is auto-cleared only when it is an exact repeat,
 when the deterministic match score says it is clearly not the listed party, or when an earlier analyst's
@@ -61,8 +61,8 @@ uncertain goes to a human.
 - **Per-client whitelist** in the client's own format (`POST /whitelist/add`, `excel_to_whitelist.py`),
   every lookup scoped to one `ClientID`; chunked `bge-m3` similarity with explicit penalties
   (`app/gateway2.py`).
-- **Pluggable model**: `POST /match/local` (Ollama gpt-oss 20B) and `POST /match/groq` (Groq
-  qwen3.8-27b) differ only in the chat function.
+- **Configurable model**: `POST /match/local` (Ollama gpt-oss 20B) and `POST /match/groq` (a
+  configurable hosted LLM provider: Groq qwen3.8-27b, as tested) differ only in the chat function.
 - **Earlier pipelines kept in code**: the 4-call `/adjudicate` RAG pipeline, the 2-call `/fast`
   path, the `fastv2` … `fastv4.5` gate pipelines and the model-test pipelines, with their unit tests.
 - **Evaluation tooling**: leakage-free hold-out evaluation, an A/B harness, model-comparison scripts on
@@ -78,7 +78,7 @@ uncertain goes to a human.
 |---|---|
 | API | FastAPI + Uvicorn, Swagger UI, Pydantic v2 / pydantic-settings |
 | Matching | Pure-Python Jaro-Winkler and Soundex, rapidfuzz, pycountry, python-dateutil |
-| LLMs | Ollama: qwen3:8b (Jul–Sep), gpt-oss:20b, plus qwen3:4b / 30b-a3b, deepseek-r1:8b in the bake-off; Groq Cloud qwen3.8-27b (Oct) |
+| LLMs | Ollama: qwen3:8b (Jul–Sep), gpt-oss:20b, plus qwen3:4b / 30b-a3b, deepseek-r1:8b in the bake-off; a configurable hosted LLM provider (Groq qwen3.8-27b, as tested; Oct) |
 | Embeddings | `bge-m3` via Ollama (CPU for per-alert work, GPU for bulk) |
 | Stores | ChromaDB 0.5 (RAG corpus), SQLite (`history.db` of past alerts, `whitelist.db`) |
 | Ingestion | openpyxl, ftfy |
@@ -100,7 +100,7 @@ flowchart LR
     S -- no --> G[similar whitelisted records<br/>of this client]
     DB --> G
     G -- none --> V[REVIEW]
-    G -- similar --> AI[AI review per record<br/>local gpt-oss or Groq qwen]
+    G -- similar --> AI[AI review per record<br/>local gpt-oss or hosted provider]
     AI --> P[Python fact checks]
     P --> D[CLEAR / REVIEW / FLAG<br/>+ precedent + reason]
 ```
@@ -174,7 +174,7 @@ or reviewer judgement on constructed cases.
 | 29 Sep | `fastv4` leave-one-out history test, 50 past alerts | **42/50 (84%)** agreement with the analyst |
 | 2 Oct | model bake-off (fastv4.4 prompt, 2 alerts × 3 runs) | gpt-oss 20B with a modified prompt 6/6 at ~27 s; qwen3:8b 6/6 at ~60 s; others 3–5/6 |
 | 2 Oct | `fast5v2-gpt-oss-20b-low`, 37 alerts × 3 runs | 108/111, 2.9 s per AI call |
-| 14 Oct | made-up hard cases: local gpt-oss 20B vs Groq gpt-oss-120b vs **Groq qwen3.8-27b** | qwen 5/5 after Python's checks and 3/3 on the complicated case; no false clears by any model. **Winner: Groq qwen.** |
+| 14 Oct | made-up hard cases: local gpt-oss 20B vs Groq gpt-oss-120b vs **Groq qwen3.8-27b** | qwen 5/5 after Python's checks and 3/3 on the complicated case; no false clears by any model. **Best in the tests: Groq qwen.** |
 | 20–21 Oct | 26 hits through the full flow vs 19,992 whitelisted records | 26/26 for local and Groq, 0 false clears, 21 decided by Python alone; 19.8 s vs 3.9 s per AI call |
 
 ## Project Journey
@@ -189,8 +189,9 @@ The full, sourced story is in **[docs/JOURNEY.md](docs/JOURNEY.md)**. In short:
 3. **Deterministic scoring (16–23 Sep).** Jaro-Winkler points, then OFAC-style name matching.
 4. **Gate pipelines (24 Sep – 1 Oct).** A real listing parser; Python clears what it can; the team's past
    decisions become the evidence; an AI CLEAR must cite a case whose reason Python confirms.
-5. **Model choice (2–21 Oct).** Six local models, then local vs cloud on made-up data. Groq qwen won on
-   accuracy and was about five times faster, a deliberate trade-off against the offline-only start.
+5. **Model choice (2–21 Oct).** Six local models, then local vs hosted models on made-up data. In those
+   tests Groq qwen was the most accurate and about five times faster per call, so the model call became
+   configurable: local, or a hosted LLM provider (Groq, as tested).
 6. **Fresh start (22–26 Oct).** Client-format whitelist, per-client isolation, one AI call per precedent.
    On 4 Nov the code moved into **ClearScreen**, the parser byte-for-byte and the scoring engine with only
    its imports changed.
@@ -207,7 +208,7 @@ Cloudflare and mandatory per-client keys.
 - Names, companies, addresses, dates of birth and alert or reference numbers in tests, scripts and docs
   are fictional replacements. Replacements were applied consistently, so the tests still compare like
   with like and pass as they did on the original.
-- Cloud models were only ever tested with invented parties.
+- Hosted models were only ever tested with invented parties.
 
 ## 🤖 Built with AI
 

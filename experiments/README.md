@@ -23,7 +23,7 @@ screening data and stay local. The numbers below are aggregates from those repor
 | 2 Oct | CPU/RAM overclock re-run | gpt-oss −21% per call |
 | 2 Oct | 10 alerts, original vs modified prompt | gpt-oss modified 9/10; qwen3:8b original 5/10 |
 | 2 Oct | `fast5v2-gpt-oss-20b-low`, 37 alerts × 3 | 108/111, 2.9 s average AI call |
-| 14 Oct | Made-up hard cases, local vs Groq (`validation/`) | Groq qwen3.8-27b 5/5 after checks and 3/3 on the complicated case; **the bake-off winner** |
+| 14 Oct | Made-up hard cases, local vs Groq (`validation/`) | Groq qwen3.8-27b 5/5 after checks and 3/3 on the complicated case; **best in the tests** |
 | 20–21 Oct | 26 hits vs 19,992 whitelisted records | 26/26 for local and Groq, 0 false clears; 19.8 s vs 3.9 s per AI call |
 
 The Groq comparisons (`Groq Test` on the build machine) had no code of their own beyond
