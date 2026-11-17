@@ -1,0 +1,47 @@
+[
+  {
+    "ClientID": "A",
+    "Unique_ID": "A-1001",
+    "Screened_Fields": "Beneficiary Name,Beneficiary Country,Beneficiary City,Beneficiary Province",
+    "Screened_Values": "Northwind Traders Ltd,Canada,Toronto,Ontario",
+    "Database_Screened": "OFAC SDN.BDF",
+    "Screened_Date": "3/2/2026 10:00:00 AM",
+    "Matched_Details": "Entity Name: NORTHWIND TRADERS CO Reference No.:10001 Reason: SDGT Notes:Program: SDGT Address Information ---------- Address Type: Unknown City: Tehran Country: Iran AKA Listing NOT AVAILABLE"
+  },
+  {
+    "ClientID": "A",
+    "Unique_ID": "A-1002",
+    "Screened_Fields": "Beneficiary Name,Beneficiary Country,Beneficiary City,Beneficiary Province",
+    "Screened_Values": "Priya Patel,Canada,Calgary,Alberta",
+    "Database_Screened": "EU Consolidated.BDF",
+    "Screened_Date": "3/2/2026 10:05:00 AM",
+    "Matched_Details": "Entity Type: Individual Listed Name: ALEX CHEN Reference No.:20002 Reason: EU Consolidated DOB: 1961 Address Information ---------- Address Type: Unknown City: Shanghai Country: China AKA Listing NOT AVAILABLE"
+  },
+  {
+    "ClientID": "A",
+    "Unique_ID": "A-1003",
+    "Screened_Fields": "Beneficiary Name,Beneficiary Country,Beneficiary City,Beneficiary Province",
+    "Screened_Values": "Alex Chen,Canada,Victoria,British Columbia",
+    "Database_Screened": "EU Consolidated.BDF",
+    "Screened_Date": "3/2/2026 10:10:00 AM",
+    "Matched_Details": "Entity Type: Individual Listed Name: ALEX CHEN Reference No.:20002 Reason: EU Consolidated DOB: 1961 Address Information ---------- Address Type: Unknown City: Shanghai Country: China AKA Listing NOT AVAILABLE"
+  },
+  {
+    "ClientID": "A",
+    "Unique_ID": "A-1004",
+    "Screened_Fields": "Beneficiary Name,Beneficiary Country,Beneficiary City",
+    "Screened_Values": "Alex Chen,China,Shanghai",
+    "Database_Screened": "EU Consolidated.BDF",
+    "Screened_Date": "3/2/2026 10:15:00 AM",
+    "Matched_Details": "Entity Type: Individual Listed Name: ALEX CHEN Reference No.:20002 Reason: EU Consolidated DOB: 1961 Address Information ---------- Address Type: Unknown City: Shanghai Country: China AKA Listing NOT AVAILABLE"
+  },
+  {
+    "ClientID": "B",
+    "Unique_ID": "B-2001",
+    "Screened_Fields": "Beneficiary Name,Beneficiary Country,Beneficiary City",
+    "Screened_Values": "Alex Chen,China,Beijing",
+    "Database_Screened": "EU Consolidated.BDF",
+    "Screened_Date": "3/2/2026 10:20:00 AM",
+    "Matched_Details": "Entity Type: Individual Listed Name: ALEX CHEN Reference No.:20002 Reason: EU Consolidated DOB: 1961 Address Information ---------- Address Type: Unknown City: Shanghai Country: China AKA Listing NOT AVAILABLE"
+  }
+]

@@ -2,31 +2,53 @@
 .env
 *.key
 
-# Vector store / runtime data
+# Vector stores, SQLite history / whitelist DBs, runtime data (all contain screening data)
 storage/
+!storage/.gitkeep
 data_inbox/*.xlsx
+compare_data/
+*.compare.jsonl
 
-# Source data with PII (do not commit)
-Project Setup/*.xlsx
+# Validation runs on real data and model run outputs: local only
+validation/hits/
+validation/clients/*.json
+validation/clients/swagger_cases/*.json
+validation/**/*.json
+
+# Experiment packs and results (real data)
+experiments/**/*.json
+experiments/**/results/
+
+# Source data / exports (never commit)
+Project Setup/
+*.xlsx
+*.xls
+*.csv
+*.pdf
+*.zip
+
+# Logs
+logs/
+*.log
 
 # Python
 __pycache__/
 *.pyc
 .venv/
 venv/
+.pytest_cache/
 
-# Model files
+# Model files / weights
 *.gguf
-models/*.bin
+*.safetensors
+*.pt
+*.bin
+prototype/finetune/**/data/
+prototype/finetune/**/checkpoints/
+prototype/finetune/**/models/
 
-# OS / editor
+# OS / editor / local AI tooling state
 Thumbs.db
 .DS_Store
 .superpowers/
-
-# Comparison tool data (contains case content — local only)
-compare_data/
-*.compare.jsonl
-
-# Service runtime logs
-logs/
+.claude/

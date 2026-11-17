@@ -1,0 +1,32 @@
+[
+  {
+    "ClientID": "A",
+    "Unique_ID": "WL-1",
+    "Screened_Fields": "Beneficiary Name,Beneficiary Country,Beneficiary City,Beneficiary Province",
+    "Screened_Values": "Northwind Traders Ltd,Canada,Toronto,Ontario",
+    "Database_Screened": "OFAC SDN.BDF",
+    "Screened_Date": "1/15/2026 9:30:00 AM",
+    "Matched_Details": "Entity Name: NORTHWIND TRADERS CO Reference No.:10001 Reason: SDGT Notes:Program: SDGT Address Information ---------- Address Type: Unknown City: Tehran Country: Iran AKA Listing NOT AVAILABLE",
+    "Analyst_Allow_Reasoning": "False match - customer is a Canadian company in Toronto; the listed entity is in Iran."
+  },
+  {
+    "ClientID": "A",
+    "Unique_ID": "WL-2",
+    "Screened_Fields": "Beneficiary Name,Beneficiary Country,Beneficiary City,Beneficiary Province",
+    "Screened_Values": "Alex Chen,Canada,Vancouver,British Columbia",
+    "Database_Screened": "EU Consolidated.BDF",
+    "Screened_Date": "2/3/2026 2:10:00 PM",
+    "Matched_Details": "Entity Type: Individual Listed Name: ALEX CHEN Reference No.:20002 Reason: EU Consolidated DOB: 1961 Address Information ---------- Address Type: Unknown City: Shanghai Country: China AKA Listing NOT AVAILABLE",
+    "Analyst_Allow_Reasoning": "Different location - our customer lives in Vancouver, Canada; the listed person is in Shanghai, China."
+  },
+  {
+    "ClientID": "B",
+    "Unique_ID": "WL-1",
+    "Screened_Fields": "Beneficiary Name,Beneficiary Country,Beneficiary City,Beneficiary Province",
+    "Screened_Values": "Northwind Traders Ltd,Canada,Toronto,Ontario",
+    "Database_Screened": "OFAC SDN.BDF",
+    "Screened_Date": "1/20/2026 11:00:00 AM",
+    "Matched_Details": "Entity Name: NORTHWIND TRADERS CO Reference No.:10001 Reason: SDGT Notes:Program: SDGT Address Information ---------- Address Type: Unknown City: Tehran Country: Iran AKA Listing NOT AVAILABLE",
+    "Analyst_Allow_Reasoning": "False match - Canadian company, listed entity in Iran."
+  }
+]
