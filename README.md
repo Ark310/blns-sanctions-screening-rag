@@ -9,7 +9,7 @@
 ![Ollama](https://img.shields.io/badge/Ollama-qwen3%3A8b%20%2B%20bge--m3-000000)
 ![ChromaDB](https://img.shields.io/badge/ChromaDB-0.5-FF6F00)
 ![.NET](https://img.shields.io/badge/.NET%208-reverse%20proxy-512BD4?logo=dotnet&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-368%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-715%20passing-brightgreen)
 ![Offline](https://img.shields.io/badge/runs-100%25%20offline-informational)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
@@ -39,8 +39,11 @@ with an 8 GB consumer GPU:
 3. **Safety gates.** A weak match can't be auto-cleared, a genuine match with no precedent goes to
    REVIEW, and a failure on one item never sinks a batch.
 
-No data leaves the machine. There are no cloud LLM calls, and the service binds to `127.0.0.1`
-behind an optional .NET reverse proxy.
+The original pipeline kept all data on the machine: no cloud LLM calls, with the service bound to
+`127.0.0.1` behind an optional .NET reverse proxy ([blns-api-bridge](https://github.com/Ark310/blns-api-bridge)).
+Later phases made the model call configurable: a local model, or a hosted LLM provider (Groq, as
+tested, with invented parties only). This R&D became the production product
+**[ClearScreen](https://github.com/Ark310/clearscreen)**.
 
 > **Status:** working prototype, advisory only. Accuracy figures below come from small,
 > partly heuristic-labelled sets and are directional, not certified.
@@ -48,16 +51,17 @@ behind an optional .NET reverse proxy.
 <!-- showcase:why-impact:start -->
 ## 💡 Why I Built It
 
-Screening engines return mostly false-positive name matches, and every one still has to be adjudicated by a compliance analyst. The data is confidential, so a cloud LLM was never an option.
+Screening engines return mostly false-positive name matches, and every one still has to be adjudicated by a compliance analyst. The data is confidential, so the first design kept everything on one machine, and every later change had to prove itself with measured tests.
 
 ## 📈 Impact
 
 - Turns a manual queue into an advisory pipeline that recommends FLAG, REVIEW or CLEAR with cited precedents from about 1,271 historical analyst decisions. The analyst always decides.
-- Runs entirely on one Windows machine with an 8 GB consumer GPU: no data leaves the box and no cloud calls are made.
+- The original pipeline runs entirely on one Windows machine with an 8 GB consumer GPU, with no cloud calls.
 - Safety gates make sure a weak match is never auto-cleared and a failure on one alert never sinks a batch.
 - Pivoted from a QLoRA fine-tune that hallucinated audit claims to a grounded RAG + deterministic-scoring design, which scored 48/50 on the constructed evaluation set.
+- Four more months of measured iterations (0.27 s/row deterministic gates, 84% leave-one-out agreement, a 6-model bake-off) became the production product [ClearScreen](https://github.com/Ark310/clearscreen).
 
-`48/50 on eval set` · `~2× faster fast path` · `368 tests` · `0 cloud calls`
+`48/50 on eval set` · `0.27 s/row gates` · `715 tests` · `→ ClearScreen`
 <!-- showcase:why-impact:end -->
 
 ## Features
@@ -102,7 +106,7 @@ Screening engines return mostly false-positive name matches, and every one still
 | Matching | Pure-Python Jaro-Winkler, Soundex, token canonicalisation |
 | Front door | ASP.NET Core 8 minimal API reverse proxy (IIS) |
 | Ops | PowerShell: model bring-up, Task Scheduler service, scoped firewall rule |
-| Tests | pytest: 368 tests, no GPU or Ollama needed (LLM and embeddings are faked) |
+| Tests | pytest: 727 tests (715 pass offline; 12 need a real ChromaDB), no GPU or Ollama needed (LLM and embeddings are faked) |
 | Prototype | Transformers + PEFT (LoRA/QLoRA), bitsandbytes, llama.cpp GGUF conversion |
 
 ## Architecture
@@ -214,7 +218,7 @@ to IIS, set `Bridge:ApiKey` and bind HTTPS first. See `bridge/README.md`.
 **Tests** don't need a GPU or Ollama:
 
 ```powershell
-python -m pytest            # 368 passed
+python -m pytest            # 715 passed, 12 need a real ChromaDB
 ```
 
 ## Evaluation
@@ -278,7 +282,7 @@ subagent-driven-development workflow (the plans are in `docs/superpowers/`).
 | Claude Code sessions (transcripts still on disk) | 7 (30 Jul – 24 Sep), plus at least 1 earlier July session that no longer exists on disk and is known only from its saved project notes |
 | Codex sessions | 0 |
 | Date span | 7 Jul 2026 → 23 Sep 2026 (captured 24 Sep 2026) |
-| Tests | 368 passing |
+| Tests | 715 passing (727 collected) |
 
 The fine-tuning prototype (6–14 Jul) predates any Claude Code session on this machine.
 
@@ -294,7 +298,7 @@ replacements. No customer, screening-subject or employer data is included.*
 
 <p align="center"><a href="https://github.com/Ark310/portfolio">← Back to the portfolio hub</a> · <a href="https://ark310.github.io">Interactive site</a> · <a href="https://github.com/Ark310/experience">Experience</a></p>
 
-**Related projects:** [Knowledge Base Assistant](https://github.com/Ark310/knowledge-base-assistant) · [Local LLM Setup](https://github.com/Ark310/local-llm-setup) · [Enhancement Spec Generator](https://github.com/Ark310/enhancement-spec-generator)
+**Related projects:** [ClearScreen](https://github.com/Ark310/clearscreen) · [BLNS API Bridge](https://github.com/Ark310/blns-api-bridge) · [Local LLM Setup](https://github.com/Ark310/local-llm-setup)
 <!-- showcase:footer:end -->
 
 # BLNS: Sanctions Screening Alert Adjudication (R&D)
