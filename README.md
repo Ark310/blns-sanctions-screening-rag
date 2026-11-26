@@ -298,7 +298,7 @@ replacements. No customer, screening-subject or employer data is included.*
 
 <p align="center"><a href="https://github.com/Ark310/portfolio">← Back to the portfolio hub</a> · <a href="https://ark310.github.io">Interactive site</a> · <a href="https://github.com/Ark310/experience">Experience</a></p>
 
-**Related projects:** [ClearScreen](https://github.com/Ark310/clearscreen) · [BLNS API Bridge](https://github.com/Ark310/blns-api-bridge) · [Local LLM Setup](https://github.com/Ark310/local-llm-setup)
+**Related projects:** [ClearScreen (pseudonym)](https://github.com/Ark310/clearscreen) · [BLNS API Bridge](https://github.com/Ark310/blns-api-bridge) · [Local LLM Setup](https://github.com/Ark310/local-llm-setup)
 <!-- showcase:footer:end -->
 
 # BLNS: Sanctions Screening Alert Adjudication (R&D)
