@@ -32,7 +32,7 @@ are false positives: a shared surname, a same-named company in another country, 
 own subsidiary. Each still has to be cleared by a compliance analyst, who writes down why. Often it is
 the same reason as last time.
 
-This repo is the proof of concept that set out to take that load off analysts **without ever clearing a
+This repo is the R&D (a proof of concept) that set out to take that load off analysts **without ever clearing a
 real match**. It ran on one Windows machine with an 8 GB GPU and went through four designs, each kept in
 the history and measured against the one before:
 
