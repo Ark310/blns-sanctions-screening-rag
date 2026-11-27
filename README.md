@@ -63,7 +63,7 @@ Screening engines return mostly false-positive name matches, and every one still
 - The original pipeline runs entirely on one Windows machine with an 8 GB consumer GPU, with no cloud calls.
 - Safety gates make sure a weak match is never auto-cleared and a failure on one alert never sinks a batch.
 - Pivoted from a QLoRA fine-tune that hallucinated audit claims to a grounded RAG + deterministic-scoring design, which scored 48/50 on the constructed evaluation set.
-- Four more months of measured iterations (0.27 s/row deterministic gates, 84% leave-one-out agreement, a 6-model bake-off) became the production product [ClearScreen](https://github.com/Ark310/clearscreen).
+- Three more months of measured iterations after the RAG pivot (0.27 s/row deterministic gates, 84% leave-one-out agreement, a 6-model bake-off) became [ClearScreen](https://github.com/Ark310/clearscreen), its production-ready version.
 
 `48/50 on eval set` · `0.27 s/row gates` · `727 tests` · `→ ClearScreen`
 <!-- showcase:why-impact:end -->
