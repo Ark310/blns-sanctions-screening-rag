@@ -21,7 +21,7 @@
 ---
 
 <!-- showcase:banner:start -->
-> 🧭 Part of **Abdul Raqeeb Khatri's portfolio**: [📂 Hub](https://github.com/Ark310/portfolio) · [🌐 Site](https://ark310.github.io) · [💼 Experience](https://github.com/Ark310/experience)
+> 🧭 Part of **Abdul Raqeeb Khatri's portfolio**: [📂 Hub](https://github.com/Ark310/portfolio) · [🌐 Site](https://portfolio.khatris.ca) · [💼 Experience](https://github.com/Ark310/experience)
 <!-- showcase:banner:end -->
 
 ## Overview
@@ -256,7 +256,7 @@ MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Abdul Raqeeb Khatri.
 <!-- showcase:footer:start -->
 ---
 
-<p align="center"><a href="https://github.com/Ark310/portfolio">← Back to the portfolio hub</a> · <a href="https://ark310.github.io">Interactive site</a> · <a href="https://github.com/Ark310/experience">Experience</a></p>
+<p align="center"><a href="https://github.com/Ark310/portfolio">← Back to the portfolio hub</a> · <a href="https://portfolio.khatris.ca">Interactive site</a> · <a href="https://github.com/Ark310/experience">Experience</a></p>
 
 **Related projects:** [ClearScreen (pseudonym)](https://github.com/Ark310/clearscreen) · [BLNS API Bridge](https://github.com/Ark310/blns-api-bridge) · [Local LLM Setup](https://github.com/Ark310/local-llm-setup)
 <!-- showcase:footer:end -->
